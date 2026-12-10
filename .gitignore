@@ -1,13 +1,7 @@
-# Secrets & certificats
-*.cnf
-*.key
-*.crt
-*.pem
-
-# Fichiers temporaires & sauvegardes
+config/
 tmp/
-*.bak
-*.log
 __pycache__/
 *.pyc
-.DS_Store
+*.pyo
+.env
+*.log

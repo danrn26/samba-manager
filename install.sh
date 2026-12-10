@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_URL="https://github.com/danrn26/samba-manager.git"
+APP_BASE="/opt/samba-manager"
+DATA_DIR="/data"
+BACKUP_DIR="/mnt/backup-data"
+WEB_PORT="8088"
+
+if [[ $EUID -ne 0 ]]; then
+  echo "❌ Please run this script as root (sudo bash)."
+  exit 1
+fi
+
+echo "============================================================"
+echo "   Samba Manager — Full Installer (Ubuntu / Debian)"
+echo "============================================================"
+echo ""
+
+# Lecture interactive compatible avec "curl ... | sudo bash"
+read -rp "Default UI language [en/fr] (default: en): " UI_LANG < /dev/tty || UI_LANG="en"
+UI_LANG="${UI_LANG:-en}"
+[[ "$UI_LANG" != "fr" ]] && UI_LANG="en"
+
+read -rp "First admin username (default: admin): " ADMIN_USER < /dev/tty || ADMIN_USER="admin"
+ADMIN_USER="${ADMIN_USER:-admin}"
+
+while true; do
+  read -rsp "Password for ${ADMIN_USER} (min 4 chars): " ADMIN_PASS < /dev/tty
+  echo ""
+  if [[ ${#ADMIN_PASS} -ge 4 ]]; then
+    break
+  fi
+  echo "⚠️  Password must be at least 4 characters."
+done
+
+read -rp "Install Calibre for EPUB <-> DOCX/MOBI/AZW3 conversion? [Y/n]: " INSTALL_CALIBRE < /dev/tty || INSTALL_CALIBRE="y"
+INSTALL_CALIBRE="${INSTALL_CALIBRE:-y}"
+
+echo ""
+echo "📦 [1/6] Installing system dependencies..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+PKGS=(
+  git curl rsync quota
+  samba smbclient
+  mariadb-server
+  apache2 php libapache2-mod-php php-mysql php-mbstring php-xml php-zip
+  python3 python3-pymysql
+  wireguard wireguard-tools qrencode
+)
+if [[ "$INSTALL_CALIBRE" =~ ^[YyOo]$ ]]; then
+  PKGS+=(calibre)
+fi
+apt-get install -y -qq "${PKGS[@]}"
+
+echo "📁 [2/6] Deploying Samba Manager into ${APP_BASE}..."
+mkdir -p "${APP_BASE}" "${APP_BASE}/config" "${APP_BASE}/tmp" \
+         "${DATA_DIR}/global" "${DATA_DIR}/users" "${DATA_DIR}/groups" \
+         "${BACKUP_DIR}"
+
+TMP_CLONE="$(mktemp -d)"
+trap 'rm -rf "${TMP_CLONE}"' EXIT
+git clone --depth 1 "${REPO_URL}" "${TMP_CLONE}"
+
+cp -r "${TMP_CLONE}/bin" "${APP_BASE}/"
+cp -r "${TMP_CLONE}/web" "${APP_BASE}/"
+cp "${TMP_CLONE}/VERSION" "${APP_BASE}/VERSION"
+
+# Appliquer la langue par défaut choisie
+sed -i "s/const DEFAULT_UI_LANG = '[^']*';/const DEFAULT_UI_LANG = '${UI_LANG}';/" "${APP_BASE}/web/index.php"
+
+chown -R root:root "${APP_BASE}/bin"
+chown -R www-data:www-data "${APP_BASE}/web" "${APP_BASE}/tmp"
+chmod 750 "${APP_BASE}/bin/samba-manager-db.py" "${APP_BASE}/bin/samba-manager-socketd.py"
+[[ -f "${APP_BASE}/bin/smb-dfree.sh" ]] && chmod 755 "${APP_BASE}/bin/smb-dfree.sh"
+chmod 775 "${APP_BASE}/tmp"
+chmod 777 "${DATA_DIR}/global"
+
+echo "🗄️  [3/6] Configuring MariaDB..."
+systemctl enable --now mariadb
+
+DB_NAME="samba_manager"
+DB_USER="samba_mgr"
+DB_PASS="$(openssl rand -hex 16)"
+
+mariadb -u root <<SQL
+CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS '${DB_USER}'@'127.0.0.1' IDENTIFIED BY '${DB_PASS}';
+CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
+ALTER USER '${DB_USER}'@'127.0.0.1' IDENTIFIED BY '${DB_PASS}';
+ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
+GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'localhost';
+FLUSH PRIVILEGES;
+SQL
+
+cat <<CFG > "${APP_BASE}/config/mariadb.cnf"
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_NAME=${DB_NAME}
+DB_USER=${DB_USER}
+DB_PASS=${DB_PASS}
+CFG
+chown root:www-data "${APP_BASE}/config/mariadb.cnf"
+chmod 640 "${APP_BASE}/config/mariadb.cnf"
+
+echo "🌐 [4/6] Configuring Apache2 on port ${WEB_PORT}..."
+PHP_VER="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')"
+cat <<PHPINI > "/etc/php/${PHP_VER}/apache2/conf.d/99-samba-manager.ini"
+upload_max_filesize = 2G
+post_max_size = 2G
+max_execution_time = 300
+memory_limit = 512M
+PHPINI
+
+grep -q "Listen ${WEB_PORT}" /etc/apache2/ports.conf || echo "Listen ${WEB_PORT}" >> /etc/apache2/ports.conf
+
+cat <<VHOST > /etc/apache2/sites-available/samba-manager.conf
+<VirtualHost *:${WEB_PORT}>
+    DocumentRoot ${APP_BASE}/web
+    <Directory ${APP_BASE}/web>
+        Options -Indexes +FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+    ErrorLog \${APACHE_LOG_DIR}/samba-manager-error.log
+    CustomLog \${APACHE_LOG_DIR}/samba-manager-access.log combined
+</VirtualHost>
+VHOST
+
+a2ensite samba-manager.conf >/dev/null
+systemctl enable --now apache2
+systemctl reload apache2
+
+echo "⚙️  [5/6] Installing systemd API daemon & Samba..."
+cat <<UNIT > /etc/systemd/system/samba-manager-api.service
+[Unit]
+Description=Samba Manager Socket API Daemon
+After=network.target mariadb.service smbd.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=${APP_BASE}/bin
+ExecStart=/usr/bin/python3 ${APP_BASE}/bin/samba-manager-socketd.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now smbd nmbd || systemctl enable --now smbd
+systemctl enable --now samba-manager-api.service
+
+sleep 2
+
+echo "👤 [6/6] Creating initial admin user (${ADMIN_USER})..."
+python3 "${APP_BASE}/bin/samba-manager-db.py" --api-status >/dev/null 2>&1 || true
+python3 "${APP_BASE}/bin/samba-manager-db.py" --api-add-user "${ADMIN_USER}" "${ADMIN_PASS}" "0" || true
+python3 "${APP_BASE}/bin/samba-manager-db.py" --api-set-admins "${ADMIN_USER}" || true
+
+# Ouvrir les ports dans UFW si actif
+if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
+  ufw allow "${WEB_PORT}/tcp" >/dev/null || true
+  ufw allow 445/tcp >/dev/null || true
+  ufw allow 51820/udp >/dev/null || true
+fi
+
+SERVER_IP="$(hostname -I | awk '{print $1}')"
+echo ""
+echo "============================================================"
+echo "✅ Samba Manager installed successfully!"
+echo "============================================================"
+echo "🌐 Web Desktop : http://${SERVER_IP}:${WEB_PORT}"
+echo "👤 Admin user  : ${ADMIN_USER}"
+echo "📁 Data path   : ${DATA_DIR}"
+echo "💾 Backups     : ${BACKUP_DIR}"
+echo "🔌 Ports       : ${WEB_PORT}/tcp (Web), 445/tcp (SMB), 51820/udp (WireGuard)"
+echo "============================================================"
