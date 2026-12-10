@@ -629,7 +629,7 @@
         browseShare = sh;
         browseDir = dir;
         curPathLbl.textContent = `${sh} / ${dir}`;
-        listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">${npT('Loading...', 'Chargement...')}</div>';
+        listEl.innerHTML = `<div style="padding:10px;color:var(--win-muted)">${npT('Loading...', 'Chargement...')}</div>`;
         warnEl.style.display = 'none';
         try {
           const r = await fetch(`/?ajax_list=1&share=${encodeURIComponent(sh)}&path=${encodeURIComponent(dir)}`);
@@ -644,7 +644,7 @@
           const dirs = entries.filter(e => e.is_dir);
           const files = entries.filter(e => !e.is_dir);
           if (!dirs.length && !files.length) {
-            listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">${npT('Empty folder', 'Dossier vide')}</div>';
+            listEl.innerHTML = `<div style="padding:10px;color:var(--win-muted)">${npT('Empty folder', 'Dossier vide')}</div>`;
           }
           dirs.forEach(d => {
             const row = document.createElement('div');
