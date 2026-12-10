@@ -1632,9 +1632,11 @@ def api_status(conn):
         "monitoring": get_system_monitoring()
     }
 
-def main():
-    conn = get_db()
-    if len(sys.argv) > 1 and sys.argv[1] == "--stdin-json":
+def main(custom_argv=None, shared_conn=None):
+    conn = shared_conn if shared_conn is not None else get_db()
+    if custom_argv is not None:
+        argv = ["samba-manager-db.py"] + [str(a) for a in custom_argv]
+    elif len(sys.argv) > 1 and sys.argv[1] == "--stdin-json":
         argv = ["samba-manager-db.py"] + json.loads(sys.stdin.read())
     else:
         argv = sys.argv
