@@ -4938,6 +4938,6 @@ openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) 
 const initFlash = document.getElementById('desktop-flash');
 if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
-<script src="/notepad-pro.js?v=3.2.2"></script>
+<script src="/notepad-pro.js?v=3.2.3"></script>
 </body>
 </html>

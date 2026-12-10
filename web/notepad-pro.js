@@ -31,6 +31,7 @@
       fontSize: 15,
       curCh: 0,
       dirty: false,
+      isBoundToFile: !isNew,
       book: {
         metadata: { title: 'Untitled Book', author: userKey, language: langVal, publisher: '', description: '' },
         chapters: [{ id: 'chap_1', title: 'Chapter 1', html: '<h1>Chapter 1</h1><p></p>' }],
@@ -47,6 +48,7 @@
             <button type="button" class="cmd-btn np-new" title="Nouveau / New">📄</button>
             <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="fichier.txt ou livre.epub" style="width:185px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
             <button type="button" class="cmd-btn primary np-save" title="Enregistrer (Ctrl+S)">💾 Save</button>
+            <button type="button" class="cmd-btn np-saveas" title="Enregistrer sous...">📁 Sous...</button>
             <button type="button" class="cmd-btn np-dl" ${isNew ? 'style="display:none"' : ''} title="Télécharger">⬇️</button>
             <button type="button" class="cmd-btn np-print" title="Imprimer / PDF (Ctrl+P)">🖨️</button>
           </div>
@@ -547,45 +549,221 @@
       state.dirty = true; updateStats();
     };
 
-    // Sauvegarde (TXT ou EPUB)
-    async function saveFile() {
-      const targetRel = pathInp.value.trim() || (state.epubMode ? 'book.epub' : 'note.txt');
+    // Modale "Enregistrer sous" avec explorateur de dossiers + protection anti-écrasement
+    function suggestUniqueFilename(fname, existingSet) {
+      const dot = fname.lastIndexOf('.');
+      const base = dot > 0 ? fname.slice(0, dot) : fname;
+      const ext = dot > 0 ? fname.slice(dot) : '';
+      const cleanBase = base.replace(/\s*\(\d+\)$/, '');
+      let n = 1;
+      let cand = `${cleanBase} (${n})${ext}`;
+      while (existingSet.has(cand.toLowerCase())) {
+        n++;
+        cand = `${cleanBase} (${n})${ext}`;
+      }
+      return cand;
+    }
+
+    function openNotepadProSaveModal(onConfirm) {
+      let modal = document.getElementById('np-pro-save-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'np-pro-save-modal';
+        modal.className = 'win-modal-bg';
+        modal.innerHTML = `
+          <div class="win-modal" style="max-width:540px">
+            <h3>💾 Enregistrer le fichier</h3>
+            <div class="act-row" style="margin-bottom:8px">
+              <select id="np-sm-share" style="flex:1"></select>
+              <button type="button" class="btn-win sec" id="np-sm-up" title="Dossier parent">⬆️</button>
+              <button type="button" class="btn-win sec" id="np-sm-mkdir" title="Nouveau dossier">➕ Dossier</button>
+            </div>
+            <div style="font-size:.8rem;color:var(--win-muted);margin-bottom:6px">
+              Emplacement : <strong id="np-sm-curpath" style="color:var(--win-text)">/</strong>
+            </div>
+            <div id="np-sm-list" class="np-open-list" style="max-height:220px;margin-bottom:10px"></div>
+            <div style="margin-bottom:8px">
+              <small style="color:var(--win-muted)">Nom du fichier</small>
+              <input type="text" id="np-sm-fname" placeholder="note.txt" required>
+            </div>
+            <div id="np-sm-warn" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,0.18);border:1px solid #f59e0b;color:#fcd34d;font-size:.82rem"></div>
+            <div class="act-row" style="justify-content:flex-end">
+              <button type="button" class="btn-win sec" id="np-sm-cancel">Annuler</button>
+              <button type="button" class="btn-win" id="np-sm-ok">💾 Enregistrer ici</button>
+            </div>
+          </div>
+        `;
+        modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+        document.body.appendChild(modal);
+      }
+
+      const selShare = modal.querySelector('#np-sm-share');
+      const curPathLbl = modal.querySelector('#np-sm-curpath');
+      const listEl = modal.querySelector('#np-sm-list');
+      const fnameInp = modal.querySelector('#np-sm-fname');
+      const warnEl = modal.querySelector('#np-sm-warn');
+
+      const shares = (typeof INITIAL_FDATA !== 'undefined' && INITIAL_FDATA && INITIAL_FDATA.shares)
+        ? INITIAL_FDATA.shares
+        : [{ key: 'home', label: 'Home' }, { key: 'public', label: 'Public' }];
+      selShare.innerHTML = shares.map(s => `<option value="${escHtml(s.key)}">${escHtml(s.label)}</option>`).join('');
+
+      let browseShare = state.share || 'home';
+      const curRelVal = (pathInp.value.trim() || state.rel || '');
+      const slashIdx = curRelVal.lastIndexOf('/');
+      let browseDir = slashIdx >= 0 ? curRelVal.slice(0, slashIdx) : '';
+      let initName = slashIdx >= 0 ? curRelVal.slice(slashIdx + 1) : (curRelVal || (state.epubMode ? 'book.epub' : 'note.txt'));
+      let existingFiles = new Set();
+
+      selShare.value = browseShare;
+      fnameInp.value = initName;
+      warnEl.style.display = 'none';
+
+      async function loadDir(sh, dir) {
+        browseShare = sh;
+        browseDir = dir;
+        curPathLbl.textContent = `${sh} / ${dir}`;
+        listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">Chargement...</div>';
+        warnEl.style.display = 'none';
+        try {
+          const r = await fetch(`/?ajax_list=1&share=${encodeURIComponent(sh)}&path=${encodeURIComponent(dir)}`);
+          const j = await r.json();
+          if (!j.ok) {
+            listEl.innerHTML = `<div style="padding:10px;color:var(--danger)">${escHtml(j.error || 'Erreur')}</div>`;
+            return;
+          }
+          const entries = j.entries || [];
+          existingFiles = new Set(entries.filter(e => !e.is_dir).map(e => String(e.name).toLowerCase()));
+          listEl.innerHTML = '';
+          const dirs = entries.filter(e => e.is_dir);
+          const files = entries.filter(e => !e.is_dir);
+          if (!dirs.length && !files.length) {
+            listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">Dossier vide</div>';
+          }
+          dirs.forEach(d => {
+            const row = document.createElement('div');
+            row.className = 'np-open-row';
+            row.innerHTML = `<span>📁 ${escHtml(d.name)}</span><small style="color:var(--win-muted)">Ouvrir →</small>`;
+            row.onclick = () => loadDir(browseShare, d.rel);
+            listEl.appendChild(row);
+          });
+          files.forEach(f => {
+            const row = document.createElement('div');
+            row.className = 'np-open-row';
+            row.style.opacity = '0.65';
+            row.innerHTML = `<span>📄 ${escHtml(f.name)}</span><small style="color:var(--win-muted)">existant</small>`;
+            listEl.appendChild(row);
+          });
+        } catch (e) {
+          listEl.innerHTML = '<div style="padding:10px;color:var(--danger)">Erreur réseau</div>';
+        }
+      }
+
+      selShare.onchange = () => loadDir(selShare.value, '');
+      modal.querySelector('#np-sm-up').onclick = () => {
+        if (!browseDir) return;
+        const p = browseDir.split('/');
+        p.pop();
+        loadDir(browseShare, p.join('/'));
+      };
+      modal.querySelector('#np-sm-mkdir').onclick = async () => {
+        const dname = prompt('Nom du nouveau dossier :');
+        if (!dname || !dname.trim()) return;
+        const res = await postExplorerAction({ action: 'ajax_mkdir', share: browseShare, path: browseDir, folder_name: dname.trim() });
+        if (!res.ok) { showAjaxError(res.error || 'Erreur création dossier'); return; }
+        loadDir(browseShare, browseDir);
+      };
+      modal.querySelector('#np-sm-cancel').onclick = () => modal.classList.remove('open');
+
+      const confirmSave = async () => {
+        let fname = fnameInp.value.trim().replace(/[\\/]/g, '');
+        if (!fname) { fnameInp.focus(); return; }
+        if (state.epubMode) {
+          if (!/\.epub$/i.test(fname)) fname += '.epub';
+        } else if (!fname.includes('.')) {
+          fname += '.txt';
+        }
+        fnameInp.value = fname;
+
+        // Vérification anti-écrasement
+        if (existingFiles.has(fname.toLowerCase())) {
+          const suggested = suggestUniqueFilename(fname, existingFiles);
+          warnEl.textContent = `⚠️ « ${fname} » existe déjà dans ce dossier (écrasement interdit). Nouveau nom proposé : « ${suggested} ». Cliquez à nouveau sur Enregistrer pour valider.`;
+          warnEl.style.display = 'block';
+          fnameInp.value = suggested;
+          fnameInp.focus();
+          fnameInp.select();
+          return;
+        }
+
+        const fullRel = browseDir ? `${browseDir}/${fname}` : fname;
+        modal.classList.remove('open');
+        await onConfirm(browseShare, fullRel);
+      };
+
+      modal.querySelector('#np-sm-ok').onclick = confirmSave;
+      fnameInp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); confirmSave(); } };
+
+      modal.classList.add('open');
+      loadDir(browseShare, browseDir);
+      setTimeout(() => { fnameInp.focus(); fnameInp.select(); }, 60);
+    }
+
+    async function performSave(targetShare, targetRel) {
       if (state.epubMode || /\.epub$/i.test(targetRel)) {
         syncChapterFromEditor();
         const res = await postExplorerAction({
           action: 'ajax_epub_save',
-          share: state.share,
+          share: targetShare,
           item_rel: targetRel,
           payload: JSON.stringify(state.book)
         });
         if (!res.ok) { showAjaxError(res.error || 'EPUB save error'); return; }
-        state.rel = res.rel; state.name = res.name; pathInp.value = res.rel;
-        state.dirty = false;
+        state.share = targetShare; state.rel = res.rel; state.name = res.name;
+        state.isBoundToFile = true; state.dirty = false;
+        pathInp.value = res.rel;
+        if (meta.titleEl) meta.titleEl.textContent = 'Notepad Pro — ' + res.name;
         localStorage.removeItem(draftKey);
         draftBar.style.display = 'none';
         autoSaveLbl.textContent = '';
         dlBtn.style.display = 'inline-flex';
         showToast('EPUB enregistré !', 'ok');
+        if (typeof reloadAllExplorerWindows === 'function') reloadAllExplorerWindows();
       } else {
         const content = state.mode === 'rich' ? richEl.innerHTML : plainEl.value;
         const res = await postExplorerAction({
           action: 'ajax_write_file',
-          share: state.share,
+          share: targetShare,
           item_rel: targetRel,
           content: content
         });
         if (!res.ok) { showAjaxError(res.error || 'Save error'); return; }
-        state.rel = res.rel || targetRel; pathInp.value = state.rel;
-        state.dirty = false;
+        state.share = targetShare; state.rel = res.rel || targetRel;
+        state.name = res.name || state.rel.split('/').pop();
+        state.isBoundToFile = true; state.dirty = false;
+        pathInp.value = state.rel;
+        if (meta.titleEl) meta.titleEl.textContent = 'Notepad Pro — ' + state.name;
         localStorage.removeItem(draftKey);
         draftBar.style.display = 'none';
         autoSaveLbl.textContent = '';
         dlBtn.style.display = 'inline-flex';
         showToast('Fichier enregistré !', 'ok');
+        if (typeof reloadAllExplorerWindows === 'function') reloadAllExplorerWindows();
       }
     }
 
-    meta.bodyEl.querySelector('.np-save').onclick = saveFile;
+    async function saveFile(forceModal = false) {
+      const typedRel = pathInp.value.trim();
+      const changedPath = state.isBoundToFile && typedRel && typedRel !== state.rel;
+      if (forceModal || !state.isBoundToFile || changedPath) {
+        openNotepadProSaveModal(performSave);
+      } else {
+        await performSave(state.share, state.rel);
+      }
+    }
+
+    meta.bodyEl.querySelector('.np-save').onclick = () => saveFile(false);
+    meta.bodyEl.querySelector('.np-saveas').onclick = () => saveFile(true);
     dlBtn.onclick = () => {
       if (state.rel) window.location.href = `/?share=${encodeURIComponent(state.share)}&download_file=${encodeURIComponent(state.rel)}`;
     };
