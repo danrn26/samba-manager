@@ -1580,10 +1580,7 @@ def api_epub_read(conn, username, share_key, rel_path):
     if not chapters:
         chapters = [{"id": "chap_1", "title": "Chapter 1", "html": "<h1>Chapter 1</h1><p>Start writing...</p>"}]
     if not css_text:
-        css_text = "body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; }
-h1, h2, h3 { font-family: sans-serif; }
-p { text-indent: 1.2em; margin: 0.4em 0; }
-blockquote { margin: 1em 2em; font-style: italic; }"
+        css_text = "body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; }\nh1, h2, h3 { font-family: sans-serif; }\np { text-indent: 1.2em; margin: 0.4em 0; }\nblockquote { margin: 1em 2em; font-style: italic; }"
 
     return {
         "name": os.path.basename(target_path),
