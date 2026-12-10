@@ -6,7 +6,7 @@ if (empty($_SESSION['csrf'])) { $_SESSION['csrf'] = bin2hex(random_bytes(16)); }
 const APP_BASE = '/opt/samba-manager';
 const CFG_FILE = APP_BASE . '/config/mariadb.cnf';
 const TMP_UPLOAD_DIR = APP_BASE . '/tmp';
-const DEFAULT_UI_LANG = '__DEFAULT_LANG_PLACEHOLDER__';
+const DEFAULT_UI_LANG = 'en';
 $app_version = is_file(APP_BASE . '/VERSION') ? trim(file_get_contents(APP_BASE . '/VERSION')) : '3.0.0';
 
 function call_mgr(array $args): array {
@@ -463,6 +463,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with($_POST['action'] ??
             $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
             $host = $_SERVER['HTTP_HOST'] ?? ($ip_addr . ':8088');
             $decoded['url'] = $scheme . '://' . $host . '/?s=' . ($decoded['token'] ?? '');
+            $decoded['ok'] = true;
+            echo json_encode($decoded);
+        }
+        exit;
+    } elseif ($act === 'ajax_epub_read') {
+        [$rc, $out] = call_mgr(['--api-epub-read', $cur_user, $_POST['share'] ?? 'home', $_POST['item_rel'] ?? '']);
+        if ($rc !== 0) {
+            echo json_encode(['ok' => false, 'error' => $out]);
+        } else {
+            $decoded = json_decode($out, true) ?: [];
+            $decoded['ok'] = true;
+            echo json_encode($decoded);
+        }
+        exit;
+    } elseif ($act === 'ajax_epub_save') {
+        [$rc, $out] = call_mgr(['--api-epub-save', $cur_user, $_POST['share'] ?? 'home', $_POST['item_rel'] ?? '', $_POST['payload'] ?? '{}']);
+        if ($rc !== 0) {
+            echo json_encode(['ok' => false, 'error' => $out]);
+        } else {
+            $decoded = json_decode($out, true) ?: [];
             $decoded['ok'] = true;
             echo json_encode($decoded);
         }
@@ -1847,6 +1867,26 @@ const I18N = {
     ctx_newwin: 'Ouvrir dans une nouvelle fenêtre',
     ctx_shortcut: 'Envoyer sur le Bureau (raccourci)',
     ctx_share_link: 'Partager (lien temporaire)',
+    epub_studio: 'EPUB Studio',
+    epub_new: 'Nouveau livre',
+    epub_save: 'Enregistrer',
+    epub_download: 'Télécharger',
+    epub_chapters: 'Chapitres',
+    epub_meta: 'Métadonnées',
+    epub_css: 'Style CSS',
+    epub_add_ch: '+ Chapitre',
+    epub_title: 'Titre du livre',
+    epub_author: 'Auteur',
+    epub_lang: 'Langue (ex: en, fr)',
+    epub_pub: 'Éditeur',
+    epub_desc: 'Description / Résumé',
+    epub_cover: 'Couverture (JPG/PNG)',
+    epub_rm_cover: 'Retirer la couverture',
+    epub_saved: 'EPUB enregistré avec succès !',
+    epub_words: 'mots',
+    epub_chars: 'caractères',
+    epub_html_mode: 'Code HTML',
+    epub_vis_mode: 'Mode Visuel',
     sh_exp: 'Expiration',
     sh_pass: 'Mot de passe (optionnel)',
     sh_ready: 'Lien prêt à partager :',
@@ -2007,6 +2047,26 @@ const I18N = {
     ctx_newwin: 'Open in new window',
     ctx_shortcut: 'Send to Desktop (shortcut)',
     ctx_share_link: 'Share (temporary link)',
+    epub_studio: 'EPUB Studio',
+    epub_new: 'New Book',
+    epub_save: 'Save',
+    epub_download: 'Download',
+    epub_chapters: 'Chapters',
+    epub_meta: 'Metadata',
+    epub_css: 'CSS Style',
+    epub_add_ch: '+ Chapter',
+    epub_title: 'Book Title',
+    epub_author: 'Author',
+    epub_lang: 'Language (e.g. en, fr)',
+    epub_pub: 'Publisher',
+    epub_desc: 'Description / Summary',
+    epub_cover: 'Cover Image (JPG/PNG)',
+    epub_rm_cover: 'Remove Cover',
+    epub_saved: 'EPUB saved successfully!',
+    epub_words: 'words',
+    epub_chars: 'chars',
+    epub_html_mode: 'HTML Source',
+    epub_vis_mode: 'Visual Mode',
     sh_exp: 'Expiration',
     sh_pass: 'Password (optional)',
     sh_ready: 'Link ready to share:',
@@ -2402,6 +2462,8 @@ function renderDesktopShortcuts() {
         openExplorerWindow(sc.share, sc.rel, sc.name);
       } else if (isTxtFile(sc.name)) {
         openNotepadWithFile(sc.share, sc.rel, sc.name);
+      } else if (isEpubFile(sc.name)) {
+        openEpubEditor(sc.share, sc.rel, sc.name);
       } else if (isPreviewable(sc.name)) {
         openViewerWindow(sc.share, sc.rel, sc.name);
       } else {
@@ -2593,6 +2655,313 @@ function openSettingsWindow() {
 function isTxtFile(name) {
   return /\.txt$/i.test(String(name || ''));
 }
+function isEpubFile(name) {
+  return /\.epub$/i.test(String(name || ''));
+}
+
+async function openEpubEditor(share = 'home', rel = '', name = '') {
+  const isNew = !rel;
+  const winKey = isNew ? ('epub_new_' + Date.now()) : ('epub_' + share + '::' + rel);
+  const meta = createOSWindow({
+    title: isNew ? t('epub_studio') : (t('epub_studio') + ' — ' + name),
+    icon: '📖',
+    width: 1120,
+    height: 700,
+    type: 'epub',
+    singletonKey: winKey
+  });
+  if (meta.bodyEl.hasChildNodes()) return meta;
+
+  let book = {
+    share: share || 'home',
+    rel: rel || '',
+    name: name || 'my-book.epub',
+    metadata: { title: 'Untitled Book', author: CUR_USER || '', language: CUR_LANG || 'en', publisher: '', description: '' },
+    chapters: [{ id: 'chap_1', title: 'Chapter 1', html: '<h1>Chapter 1</h1><p>Start writing your story here...</p>' }],
+    css: 'body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; }\nh1, h2, h3 { font-family: sans-serif; }\np { text-indent: 1.2em; margin: 0.4em 0; }\nblockquote { margin: 1em 2em; font-style: italic; }',
+    cover_b64: ''
+  };
+
+  if (!isNew) {
+    meta.bodyEl.innerHTML = '<div style="padding:24px;color:var(--win-muted)">⏳ Loading EPUB...</div>';
+    const res = await postExplorerAction({ action: 'ajax_epub_read', share, item_rel: rel });
+    if (!res.ok) {
+      showAjaxError(res.error || 'Failed to open EPUB');
+      meta.close();
+      return meta;
+    }
+    book.name = res.name || name;
+    book.rel = res.rel || rel;
+    book.metadata = res.metadata || book.metadata;
+    book.chapters = (res.chapters && res.chapters.length) ? res.chapters : book.chapters;
+    book.css = res.css || book.css;
+    book.cover_b64 = res.cover_b64 || '';
+  }
+
+  let curCh = 0;
+  let htmlMode = false;
+  let activeSide = 'chapters';
+
+  meta.bodyEl.innerHTML = `
+    <div style="display:flex;flex-direction:column;height:100%;background:var(--win-bg);color:var(--win-text)">
+      <div class="np-toolbar" style="flex-wrap:wrap;gap:6px">
+        <div class="win-cmd-group">
+          <button type="button" class="cmd-btn ep-new">📄 ${escHtml(t('epub_new'))}</button>
+          <input type="text" class="ep-path-inp" value="${escHtml(book.rel || book.name)}" placeholder="book.epub" style="width:190px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
+          <button type="button" class="cmd-btn primary ep-save">💾 ${escHtml(t('epub_save'))}</button>
+          <button type="button" class="cmd-btn ep-dl" ${isNew ? 'style="display:none"' : ''}>⬇️ ${escHtml(t('epub_download'))}</button>
+        </div>
+        <div class="win-cmd-group" style="margin-left:auto">
+          <button type="button" class="cmd-btn ep-toggle-html">&lt;/&gt; ${escHtml(t('epub_html_mode'))}</button>
+        </div>
+      </div>
+
+      <div style="display:flex;flex:1;min-height:0">
+        <div style="width:260px;flex-shrink:0;border-right:1px solid var(--win-border);display:flex;flex-direction:column;background:var(--win-surface)">
+          <div style="display:flex;border-bottom:1px solid var(--win-border)">
+            <button type="button" class="cmd-btn ep-stab" data-t="chapters" style="flex:1;border-radius:0;font-size:.76rem">📑 ${escHtml(t('epub_chapters'))}</button>
+            <button type="button" class="cmd-btn ep-stab" data-t="meta" style="flex:1;border-radius:0;font-size:.76rem">ℹ️ ${escHtml(t('epub_meta'))}</button>
+            <button type="button" class="cmd-btn ep-stab" data-t="css" style="flex:1;border-radius:0;font-size:.76rem">🎨 CSS</button>
+          </div>
+          <div class="ep-side-body" style="flex:1;overflow-y:auto;padding:10px"></div>
+        </div>
+
+        <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+          <div class="ep-fmt-bar" style="display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px;border-bottom:1px solid var(--win-border);background:var(--win-surface)">
+            <button type="button" class="cmd-btn" data-cmd="bold" title="Bold"><b>B</b></button>
+            <button type="button" class="cmd-btn" data-cmd="italic" title="Italic"><i>I</i></button>
+            <button type="button" class="cmd-btn" data-cmd="underline" title="Underline"><u>U</u></button>
+            <div class="cmd-sep"></div>
+            <button type="button" class="cmd-btn" data-blk="H1">H1</button>
+            <button type="button" class="cmd-btn" data-blk="H2">H2</button>
+            <button type="button" class="cmd-btn" data-blk="H3">H3</button>
+            <button type="button" class="cmd-btn" data-blk="P">P</button>
+            <button type="button" class="cmd-btn" data-blk="BLOCKQUOTE">❝</button>
+            <div class="cmd-sep"></div>
+            <button type="button" class="cmd-btn" data-cmd="insertUnorderedList">• List</button>
+            <button type="button" class="cmd-btn" data-cmd="insertOrderedList">1. List</button>
+            <button type="button" class="cmd-btn" data-cmd="justifyLeft">⬅</button>
+            <button type="button" class="cmd-btn" data-cmd="justifyCenter">⬌</button>
+            <button type="button" class="cmd-btn" data-cmd="justifyRight">➡</button>
+            <button type="button" class="cmd-btn" data-cmd="justifyFull">☰</button>
+            <button type="button" class="cmd-btn" data-cmd="insertHorizontalRule">―</button>
+            <button type="button" class="cmd-btn" data-cmd="removeFormat" title="Clear format">🧹</button>
+          </div>
+          <div style="padding:6px 12px;border-bottom:1px solid var(--win-border);display:flex;align-items:center;gap:8px;background:var(--win-bg)">
+            <small style="color:var(--win-muted)">${escHtml(t('epub_chapters'))}:</small>
+            <input type="text" class="ep-ch-title" style="flex:1;padding:4px 8px;font-weight:600;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
+          </div>
+          <div class="ep-wysiwyg" contenteditable="true" style="flex:1;overflow-y:auto;padding:24px 36px;background:#faf9f6;color:#1a1a1a;font-family:Georgia,serif;font-size:1.05rem;line-height:1.7;outline:none"></div>
+          <textarea class="ep-raw-html" style="display:none;flex:1;padding:14px;font-family:monospace;font-size:.86rem;background:#111;color:#e5e7eb;border:none;resize:none;outline:none"></textarea>
+          <div class="ep-status" style="padding:4px 12px;font-size:.76rem;color:var(--win-muted);border-top:1px solid var(--win-border);display:flex;justify-content:space-between;background:var(--win-surface)">
+            <span class="ep-wc">0 ${escHtml(t('epub_words'))}</span>
+            <span class="ep-st-msg">EPUB 3</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const sideBody = meta.bodyEl.querySelector('.ep-side-body');
+  const wysiwyg = meta.bodyEl.querySelector('.ep-wysiwyg');
+  const rawHtml = meta.bodyEl.querySelector('.ep-raw-html');
+  const chTitleInp = meta.bodyEl.querySelector('.ep-ch-title');
+  const pathInp = meta.bodyEl.querySelector('.ep-path-inp');
+  const wcEl = meta.bodyEl.querySelector('.ep-wc');
+  const dlBtn = meta.bodyEl.querySelector('.ep-dl');
+  const toggleBtn = meta.bodyEl.querySelector('.ep-toggle-html');
+
+  function syncCurrentChapter() {
+    if (!book.chapters[curCh]) return;
+    book.chapters[curCh].title = chTitleInp.value.trim() || ('Chapter ' + (curCh + 1));
+    book.chapters[curCh].html = htmlMode ? rawHtml.value : wysiwyg.innerHTML;
+  }
+
+  function updateWordCount() {
+    const txt = (htmlMode ? rawHtml.value.replace(/<[^>]+>/g, ' ') : (wysiwyg.innerText || '')).trim();
+    const words = txt ? txt.split(/\s+/).length : 0;
+    wcEl.textContent = `${words} ${t('epub_words')} · ${txt.length} ${t('epub_chars')}`;
+  }
+
+  function loadChapter(idx) {
+    curCh = Math.max(0, Math.min(book.chapters.length - 1, idx));
+    const ch = book.chapters[curCh];
+    chTitleInp.value = ch.title || '';
+    wysiwyg.innerHTML = ch.html || '';
+    rawHtml.value = ch.html || '';
+    updateWordCount();
+    if (activeSide === 'chapters') renderSidebar();
+  }
+
+  function renderSidebar() {
+    meta.bodyEl.querySelectorAll('.ep-stab').forEach(b => {
+      b.style.borderBottom = b.dataset.t === activeSide ? '2px solid var(--win-accent)' : 'none';
+    });
+    if (activeSide === 'chapters') {
+      sideBody.innerHTML = `
+        <button type="button" class="btn-win ep-add-ch" style="width:100%;margin-bottom:8px">${escHtml(t('epub_add_ch'))}</button>
+        <div class="ep-ch-list" style="display:flex;flex-direction:column;gap:4px">
+          ${book.chapters.map((c, i) => `
+            <div class="ep-ch-row" data-i="${i}" style="display:flex;align-items:center;gap:4px;padding:6px 8px;border-radius:6px;cursor:pointer;background:${i===curCh?'rgba(96,205,255,0.18)':'transparent'};border:1px solid ${i===curCh?'var(--win-accent)':'var(--win-border)'}">
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.82rem">${i+1}. ${escHtml(c.title)}</span>
+              <button type="button" class="cmd-btn ep-up" data-i="${i}" style="padding:2px 4px;font-size:.7rem">↑</button>
+              <button type="button" class="cmd-btn ep-dn" data-i="${i}" style="padding:2px 4px;font-size:.7rem">↓</button>
+              <button type="button" class="cmd-btn ep-rm" data-i="${i}" style="padding:2px 4px;font-size:.7rem">🗑️</button>
+            </div>
+          `).join('')}
+        </div>
+      `;
+      sideBody.querySelector('.ep-add-ch').onclick = () => {
+        syncCurrentChapter();
+        const n = book.chapters.length + 1;
+        book.chapters.push({ id: 'chap_' + n, title: 'Chapter ' + n, html: `<h1>Chapter ${n}</h1><p></p>` });
+        loadChapter(book.chapters.length - 1);
+      };
+      sideBody.querySelectorAll('.ep-ch-row').forEach(row => {
+        row.onclick = (e) => {
+          if (e.target.closest('button')) return;
+          syncCurrentChapter();
+          loadChapter(parseInt(row.dataset.i, 10));
+        };
+      });
+      sideBody.querySelectorAll('.ep-up').forEach(b => b.onclick = () => {
+        syncCurrentChapter();
+        const i = parseInt(b.dataset.i, 10);
+        if (i > 0) { [book.chapters[i-1], book.chapters[i]] = [book.chapters[i], book.chapters[i-1]]; loadChapter(i-1); }
+      });
+      sideBody.querySelectorAll('.ep-dn').forEach(b => b.onclick = () => {
+        syncCurrentChapter();
+        const i = parseInt(b.dataset.i, 10);
+        if (i < book.chapters.length - 1) { [book.chapters[i+1], book.chapters[i]] = [book.chapters[i], book.chapters[i+1]]; loadChapter(i+1); }
+      });
+      sideBody.querySelectorAll('.ep-rm').forEach(b => b.onclick = () => {
+        if (book.chapters.length <= 1) return;
+        syncCurrentChapter();
+        const i = parseInt(b.dataset.i, 10);
+        book.chapters.splice(i, 1);
+        loadChapter(Math.min(curCh, book.chapters.length - 1));
+      });
+    } else if (activeSide === 'meta') {
+      sideBody.innerHTML = `
+        <div class="act-stack" style="gap:8px;font-size:.8rem">
+          <label>${escHtml(t('epub_title'))}<input type="text" class="ep-m-title" value="${escHtml(book.metadata.title || '')}"></label>
+          <label>${escHtml(t('epub_author'))}<input type="text" class="ep-m-author" value="${escHtml(book.metadata.author || '')}"></label>
+          <label>${escHtml(t('epub_lang'))}<input type="text" class="ep-m-lang" value="${escHtml(book.metadata.language || 'en')}"></label>
+          <label>${escHtml(t('epub_pub'))}<input type="text" class="ep-m-pub" value="${escHtml(book.metadata.publisher || '')}"></label>
+          <label>${escHtml(t('epub_desc'))}<textarea class="ep-m-desc" rows="3">${escHtml(book.metadata.description || '')}</textarea></label>
+          <label>${escHtml(t('epub_cover'))}<input type="file" class="ep-m-cov" accept="image/jpeg,image/png,image/webp"></label>
+          ${book.cover_b64 ? `<img src="${book.cover_b64}" style="max-width:100%;border-radius:6px;border:1px solid var(--win-border)"><button type="button" class="btn-win sec ep-rm-cov">${escHtml(t('epub_rm_cover'))}</button>` : ''}
+        </div>
+      `;
+      sideBody.querySelector('.ep-m-title').oninput = e => book.metadata.title = e.target.value;
+      sideBody.querySelector('.ep-m-author').oninput = e => book.metadata.author = e.target.value;
+      sideBody.querySelector('.ep-m-lang').oninput = e => book.metadata.language = e.target.value;
+      sideBody.querySelector('.ep-m-pub').oninput = e => book.metadata.publisher = e.target.value;
+      sideBody.querySelector('.ep-m-desc').oninput = e => book.metadata.description = e.target.value;
+      sideBody.querySelector('.ep-m-cov').onchange = e => {
+        const f = e.target.files[0];
+        if (!f) return;
+        const rd = new FileReader();
+        rd.onload = () => { book.cover_b64 = rd.result; renderSidebar(); };
+        rd.readAsDataURL(f);
+      };
+      const rmCov = sideBody.querySelector('.ep-rm-cov');
+      if (rmCov) rmCov.onclick = () => { book.cover_b64 = ''; renderSidebar(); };
+    } else {
+      sideBody.innerHTML = `<textarea class="ep-css-ed" style="width:100%;height:100%;min-height:420px;font-family:monospace;font-size:.78rem;background:var(--win-bg);color:var(--win-text);border:1px solid var(--win-border);border-radius:6px;padding:8px">${escHtml(book.css)}</textarea>`;
+      sideBody.querySelector('.ep-css-ed').oninput = e => book.css = e.target.value;
+    }
+  }
+
+  meta.bodyEl.querySelectorAll('.ep-stab').forEach(b => b.onclick = () => {
+    activeSide = b.dataset.t;
+    renderSidebar();
+  });
+
+  meta.bodyEl.querySelectorAll('.ep-fmt-bar [data-cmd]').forEach(b => b.onclick = () => {
+    if (htmlMode) return;
+    wysiwyg.focus();
+    document.execCommand(b.dataset.cmd, false, null);
+    updateWordCount();
+  });
+  meta.bodyEl.querySelectorAll('.ep-fmt-bar [data-blk]').forEach(b => b.onclick = () => {
+    if (htmlMode) return;
+    wysiwyg.focus();
+    document.execCommand('formatBlock', false, b.dataset.blk);
+    updateWordCount();
+  });
+
+  toggleBtn.onclick = () => {
+    syncCurrentChapter();
+    htmlMode = !htmlMode;
+    wysiwyg.style.display = htmlMode ? 'none' : 'block';
+    rawHtml.style.display = htmlMode ? 'block' : 'none';
+    if (htmlMode) rawHtml.value = book.chapters[curCh].html;
+    else wysiwyg.innerHTML = book.chapters[curCh].html;
+    toggleBtn.textContent = htmlMode ? ('👁️ ' + t('epub_vis_mode')) : ('</> ' + t('epub_html_mode'));
+    updateWordCount();
+  };
+
+  wysiwyg.addEventListener('input', updateWordCount);
+  rawHtml.addEventListener('input', updateWordCount);
+  chTitleInp.addEventListener('input', () => {
+    if (book.chapters[curCh]) book.chapters[curCh].title = chTitleInp.value;
+    if (activeSide === 'chapters') {
+      const span = sideBody.querySelector(`.ep-ch-row[data-i="${curCh}"] span`);
+      if (span) span.textContent = `${curCh + 1}. ${chTitleInp.value}`;
+    }
+  });
+
+  meta.bodyEl.querySelector('.ep-new').onclick = () => openEpubEditor('home', '', '');
+  dlBtn.onclick = () => {
+    if (book.rel) window.location.href = `/?share=${encodeURIComponent(book.share)}&download_file=${encodeURIComponent(book.rel)}`;
+  };
+
+  meta.bodyEl.querySelector('.ep-save').onclick = async () => {
+    syncCurrentChapter();
+    let targetRel = pathInp.value.trim() || 'my-book.epub';
+    if (!targetRel.toLowerCase().endsWith('.epub')) targetRel += '.epub';
+    const payload = JSON.stringify({
+      metadata: book.metadata,
+      chapters: book.chapters,
+      css: book.css,
+      cover_b64: book.cover_b64
+    });
+    const res = await postExplorerAction({
+      action: 'ajax_epub_save',
+      share: book.share,
+      item_rel: targetRel,
+      payload
+    });
+    if (!res.ok) {
+      showAjaxError(res.error || 'Save error');
+      return;
+    }
+    book.rel = res.rel;
+    book.name = res.name;
+    pathInp.value = res.rel;
+    dlBtn.style.display = 'inline-flex';
+    const titleEl = meta.el.querySelector('.os-win-title-text');
+    if (titleEl) titleEl.textContent = t('epub_studio') + ' — ' + res.name;
+    showToast(t('epub_saved'), 'ok');
+  };
+
+  loadChapter(0);
+  renderSidebar();
+  return meta;
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const desk = document.getElementById('desktop-icons') || document.querySelector('.desktop-icons');
+  if (desk && !document.getElementById('desk-epub-studio')) {
+    const el = document.createElement('div');
+    el.id = 'desk-epub-studio';
+    el.className = 'desktop-icon';
+    el.innerHTML = '<div class="ico">📖</div><div class="lbl">EPUB Studio</div>';
+    el.ondblclick = () => openEpubEditor('home', '', '');
+    desk.appendChild(el);
+  }
+});
 const IMG_EXTS = new Set(['jpg','jpeg','png','gif','webp','svg','bmp']);
 function isPreviewable(name) {
   const ext = (String(name || '').split('.').pop() || '').toLowerCase();
@@ -4402,6 +4771,7 @@ function bindItemRowEvents(meta, el, ent, idx) {
   const openAction = () => {
     if (ent.is_dir) navigateExplorerWindowTab(meta, st.activeTabId, curShare, ent.rel);
     else if (isTxtFile(ent.name)) openNotepadWithFile(curShare, ent.rel, ent.name);
+    else if (isEpubFile(ent.name)) openEpubEditor(curShare, ent.rel, ent.name);
     else if (isPreviewable(ent.name)) openViewerWindow(curShare, ent.rel, ent.name);
     else window.location.href = `/?share=${encodeURIComponent(curShare)}&download_file=${encodeURIComponent(ent.rel)}`;
   };
@@ -4749,6 +5119,7 @@ function triggerOpenSelected() {
   hideContextMenus();
   if (item.is_dir) navigateExplorerWindowTab(meta, meta.explorerState.activeTabId, curShare, item.rel);
   else if (isTxtFile(item.name)) openNotepadWithFile(curShare, item.rel, item.name);
+  else if (isEpubFile(item.name)) openEpubEditor(curShare, item.rel, item.name);
   else if (isPreviewable(item.name)) openViewerWindow(curShare, item.rel, item.name);
   else window.location.href = `/?share=${encodeURIComponent(curShare)}&download_file=${encodeURIComponent(item.rel)}`;
 }
