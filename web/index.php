@@ -182,6 +182,7 @@ function setLoginLang(l) {
 }
 setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'fr');
 </script>
+<script src="/notepad-pro.js?v=3.2.0"></script>
 </body>
 </html>
 <?php
@@ -366,6 +367,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with($_POST['action'] ??
             $decoded['ok'] = true;
             echo json_encode($decoded);
         }
+        exit;
+    } elseif ($act === 'ajax_epub_read') {
+        [$rc, $out] = call_mgr(['--api-epub-read', $cur_user, $_POST['share'] ?? 'home', $_POST['item_rel'] ?? '']);
+        $decoded = $rc === 0 ? (json_decode($out, true) ?: []) : [];
+        echo json_encode($rc === 0 ? array_merge(['ok' => true], $decoded) : ['ok' => false, 'error' => $out]);
+        exit;
+    } elseif ($act === 'ajax_epub_save') {
+        [$rc, $out] = call_mgr(['--api-epub-save', $cur_user, $_POST['share'] ?? 'home', $_POST['item_rel'] ?? '', $_POST['payload'] ?? '{}']);
+        $decoded = $rc === 0 ? (json_decode($out, true) ?: []) : [];
+        echo json_encode($rc === 0 ? array_merge(['ok' => true], $decoded) : ['ok' => false, 'error' => $out]);
         exit;
     } elseif ($act === 'ajax_wg_my_config') {
         [$rc, $out] = call_mgr(['--api-wg-user-config', $cur_user]);
@@ -4255,7 +4266,7 @@ function bindItemRowEvents(meta, el, ent, idx) {
 
   const openAction = () => {
     if (ent.is_dir) navigateExplorerWindowTab(meta, st.activeTabId, curShare, ent.rel);
-    else if (isTxtFile(ent.name)) openNotepadWithFile(curShare, ent.rel, ent.name);
+    else if (isTxtFile(ent.name) || (window.isEpubFile && window.isEpubFile(ent.name))) openNotepadWithFile(curShare, ent.rel, ent.name);
     else if (isPreviewable(ent.name)) openViewerWindow(curShare, ent.rel, ent.name);
     else window.location.href = `/?share=${encodeURIComponent(curShare)}&download_file=${encodeURIComponent(ent.rel)}`;
   };

@@ -1355,6 +1355,25 @@ def api_files_read(conn, username, share_key, item_rel_path):
         "content": content
     }
 
+def api_epub_read(conn, username, share_key, rel_path):
+    from epub_helper import read_epub_file
+    share_key = normalize_share_key(share_key)
+    _, base_real, target_path = resolve_safe_path(conn, username, share_key, rel_path)
+    return read_epub_file(target_path, base_real)
+
+def api_epub_save(conn, username, share_key, rel_path, payload_json):
+    from epub_helper import save_epub_file
+    share_key = normalize_share_key(share_key)
+    rel_clean = (rel_path or "").strip().lstrip("/")
+    if not rel_clean.lower().endswith(".epub"):
+        rel_clean += ".epub"
+    info, base_real, target_path = resolve_safe_path(conn, username, share_key, rel_clean)
+    if target_path == base_real:
+        raise RuntimeError("Invalid EPUB file path.")
+    res = save_epub_file(username, target_path, base_real, payload_json)
+    log_audit(conn, "EPUB_SAVE", f"{info['label']}/{res['rel']}", f"By {username}")
+    return res
+
 def api_files_write(conn, username, share_key, item_rel_path, content_b64):
     share_key = normalize_share_key(share_key)
     raw_rel = (item_rel_path or "").replace("\\", "/").strip("/")
@@ -1774,6 +1793,10 @@ def main(custom_argv=None, shared_conn=None):
         print(json.dumps(api_files_read(conn, argv[2], argv[3], argv[4])))
     elif cmd == "--api-files-write":
         print(json.dumps(api_files_write(conn, argv[2], argv[3], argv[4], argv[5])))
+    elif cmd == "--api-epub-read":
+        print(json.dumps(api_epub_read(conn, argv[2], argv[3], argv[4])))
+    elif cmd == "--api-epub-save":
+        print(json.dumps(api_epub_save(conn, argv[2], argv[3], argv[4], argv[5])))
     elif cmd == "--api-wg-user-config":
         print(json.dumps(api_wg_user_config(conn, argv[2])))
     elif cmd == "--api-wg-regen":
