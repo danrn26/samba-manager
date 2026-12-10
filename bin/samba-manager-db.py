@@ -1319,6 +1319,121 @@ def api_files_delete(conn, username, share_key, item_rel_path):
     run_as_user_task(username, info["group"], _do)
     log_audit(conn, "WEB_DELETE", f"{info['label']}/{item_rel_path}", f"By {username}")
 
+def ensure_share_links_table(conn):
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS share_links (
+                token VARCHAR(64) PRIMARY KEY,
+                created_by VARCHAR(64) NOT NULL,
+                share_key VARCHAR(128) NOT NULL,
+                rel_path TEXT NOT NULL,
+                file_name VARCHAR(255) NOT NULL,
+                password_hash VARCHAR(255) NOT NULL DEFAULT '',
+                expires_at DATETIME NULL,
+                downloads INT NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB
+        """)
+
+def hash_share_password(pw):
+    if not pw:
+        return ""
+    import secrets, hashlib
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt.encode("ascii"), 100000).hex()
+    return f"{salt}${dk}"
+
+def verify_share_password(pw, stored):
+    if not stored:
+        return True
+    if not pw or "$" not in stored:
+        return False
+    import hashlib, hmac
+    salt, expected = stored.split("$", 1)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt.encode("ascii"), 100000).hex()
+    return hmac.compare_digest(dk, expected)
+
+def api_share_create(conn, username, share_key, item_rel_path, hours_str, password):
+    import secrets
+    ensure_share_links_table(conn)
+    share_key = normalize_share_key(share_key)
+    info, base_real, target_path = resolve_safe_path(conn, username, share_key, item_rel_path)
+    if target_path == base_real or not os.path.isfile(target_path):
+        raise RuntimeError("File not found.")
+    hours = int(hours_str) if str(hours_str).isdigit() else 24
+    expires_at = (datetime.datetime.now() + datetime.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S") if hours > 0 else None
+    token = secrets.token_urlsafe(24)
+    pw_hash = hash_share_password(password or "")
+    fname = os.path.basename(target_path)
+    norm_rel = os.path.relpath(target_path, base_real).replace(os.sep, "/")
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO share_links (token, created_by, share_key, rel_path, file_name, password_hash, expires_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (token, username, share_key, norm_rel, fname, pw_hash, expires_at))
+    log_audit(conn, "SHARE_LINK", fname, f"By {username}, exp={expires_at or 'never'}, pwd={'yes' if pw_hash else 'no'}")
+    return {
+        "token": token,
+        "file_name": fname,
+        "expires_at": expires_at or "",
+        "has_password": bool(pw_hash)
+    }
+
+def api_share_info(conn, token):
+    ensure_share_links_table(conn)
+    t = re.sub(r"[^a-zA-Z0-9_-]", "", token or "")
+    if not t:
+        raise RuntimeError("Invalid link.")
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM share_links WHERE token=%s", (t,))
+        row = cur.fetchone()
+    if not row:
+        raise RuntimeError("Link not found or expired.")
+    if row["expires_at"] and datetime.datetime.now() > row["expires_at"]:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM share_links WHERE token=%s", (t,))
+        raise RuntimeError("This link has expired.")
+    _, base_real, target_path = resolve_safe_path(conn, row["created_by"], row["share_key"], row["rel_path"])
+    if target_path == base_real or not os.path.isfile(target_path):
+        raise RuntimeError("Shared file no longer exists.")
+    return {
+        "token": t,
+        "file_name": row["file_name"],
+        "size": os.path.getsize(target_path),
+        "has_password": bool(row["password_hash"]),
+        "expires_at": row["expires_at"].strftime("%d/%m/%Y %H:%M") if row["expires_at"] else "",
+        "downloads": row["downloads"]
+    }
+
+def api_share_download(conn, token, password):
+    ensure_share_links_table(conn)
+    t = re.sub(r"[^a-zA-Z0-9_-]", "", token or "")
+    if not t:
+        raise RuntimeError("Invalid link.")
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM share_links WHERE token=%s", (t,))
+        row = cur.fetchone()
+    if not row:
+        raise RuntimeError("Link not found or expired.")
+    if row["expires_at"] and datetime.datetime.now() > row["expires_at"]:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM share_links WHERE token=%s", (t,))
+        raise RuntimeError("This link has expired.")
+    if not verify_share_password(password or "", row["password_hash"]):
+        raise RuntimeError("Mot de passe incorrect.")
+    _, base_real, target_path = resolve_safe_path(conn, row["created_by"], row["share_key"], row["rel_path"])
+    if target_path == base_real or not os.path.isfile(target_path):
+        raise RuntimeError("Shared file no longer exists.")
+    os.makedirs(UPLOAD_TMP_DIR, exist_ok=True)
+    os.chmod(UPLOAD_TMP_DIR, 0o775)
+    staged_dl = os.path.join(UPLOAD_TMP_DIR, "sh_" + os.urandom(12).hex())
+    shutil.copy2(target_path, staged_dl)
+    os.chown(staged_dl, pwd.getpwnam("www-data").pw_uid, grp.getgrnam("www-data").gr_gid)
+    os.chmod(staged_dl, 0o640)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE share_links SET downloads = downloads + 1 WHERE token=%s", (t,))
+    return {"path": staged_dl, "name": row["file_name"], "size": os.path.getsize(staged_dl)}
+
 def api_files_resolve_download(conn, username, share_key, item_rel_path):
     info, base_real, target_path = resolve_safe_path(conn, username, share_key, item_rel_path)
     if target_path == base_real or not os.path.isfile(target_path):
@@ -1768,6 +1883,12 @@ def main(custom_argv=None, shared_conn=None):
     elif cmd == "--api-files-delete":
         api_files_delete(conn, argv[2], argv[3], argv[4])
         print("OK")
+    elif cmd == "--api-share-create":
+        print(json.dumps(api_share_create(conn, argv[2], argv[3], argv[4], argv[5], argv[6] if len(argv) > 6 else "")))
+    elif cmd == "--api-share-info":
+        print(json.dumps(api_share_info(conn, argv[2])))
+    elif cmd == "--api-share-download":
+        print(json.dumps(api_share_download(conn, argv[2], argv[3] if len(argv) > 3 else "")))
     elif cmd == "--api-files-download":
         print(json.dumps(api_files_resolve_download(conn, argv[2], argv[3], argv[4])))
     elif cmd == "--api-files-read":

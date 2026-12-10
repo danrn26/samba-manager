@@ -50,6 +50,87 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
     }
 }
 
+if (isset($_GET['s'])) {
+    $shToken = trim($_GET['s']);
+    $shErr = '';
+    [$sRc, $sOut] = call_mgr(['--api-share-info', $shToken]);
+    $shInfo = $sRc === 0 ? (json_decode($sOut, true) ?: null) : null;
+    if (!$shInfo) {
+        $shErr = $sOut ?: 'Lien introuvable ou expiré.';
+    } else {
+        $wantDl = ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'public_dl')
+                  || (isset($_GET['dl']) && empty($shInfo['has_password']));
+        if ($wantDl) {
+            $pw = $_POST['share_pass'] ?? '';
+            [$dRc, $dOut] = call_mgr(['--api-share-download', $shToken, $pw]);
+            $meta = $dRc === 0 ? (json_decode($dOut, true) ?: null) : null;
+            if ($meta && !empty($meta['path']) && is_file($meta['path'])) {
+                ignore_user_abort(true);
+                register_shutdown_function(function() use ($meta) {
+                    if (is_file($meta['path'])) @unlink($meta['path']);
+                });
+                header('Content-Type: application/octet-stream');
+                header('Content-Disposition: attachment; filename="' . str_replace(['"', "\r", "\n"], '', $meta['name']) . '"');
+                header('Content-Length: ' . (int)$meta['size']);
+                readfile($meta['path']);
+                exit;
+            }
+            $shErr = $dOut ?: 'Mot de passe incorrect ou erreur de téléchargement.';
+        }
+    }
+    $szBytes = (int)($shInfo['size'] ?? 0);
+    $szStr = $szBytes >= 1073741824 ? round($szBytes/1073741824, 2) . ' Go'
+           : ($szBytes >= 1048576 ? round($szBytes/1048576, 2) . ' Mo'
+           : ($szBytes >= 1024 ? round($szBytes/1024, 1) . ' Ko' : $szBytes . ' o'));
+?>
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Partage de fichier — <?= htmlspecialchars($hostname) ?></title>
+<style>
+* { box-sizing:border-box; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; }
+body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:radial-gradient(circle at 20% 20%, #1e3a8a 0%, #0f172a 48%, #090d16 100%); color:#f3f4f6; }
+.card { width:100%; max-width:430px; padding:30px 26px; border-radius:14px; background:rgba(32,32,32,0.86); backdrop-filter:blur(20px); border:1px solid rgba(255,255,255,0.12); box-shadow:0 24px 60px rgba(0,0,0,0.65); text-align:center; }
+.ico { font-size:2.8rem; margin-bottom:10px; }
+h1 { margin:0 0 6px; font-size:1.2rem; word-break:break-word; }
+.meta { font-size:.84rem; color:#a1a1aa; margin-bottom:18px; }
+input { width:100%; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.16); border-bottom:2px solid #60cdff; color:#fff; padding:10px 12px; border-radius:6px; font-size:.94rem; margin-bottom:14px; }
+button, a.btn { display:inline-block; width:100%; background:#60cdff; color:#000; border:none; padding:11px; border-radius:6px; font-weight:700; font-size:.94rem; cursor:pointer; text-decoration:none; }
+button:hover, a.btn:hover { background:#4cc2ff; }
+.err { background:rgba(239,68,68,.2); border:1px solid #ef4444; color:#fca5a5; padding:10px 12px; border-radius:6px; font-size:.84rem; margin-bottom:14px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="ico"><?= $shInfo ? '📦' : '⛔' ?></div>
+    <?php if (!$shInfo): ?>
+      <h1>Lien indisponible</h1>
+      <div class="err"><?= htmlspecialchars($shErr) ?></div>
+    <?php else: ?>
+      <h1><?= htmlspecialchars($shInfo['file_name']) ?></h1>
+      <div class="meta">
+        Taille : <strong><?= htmlspecialchars($szStr) ?></strong>
+        <?php if (!empty($shInfo['expires_at'])): ?><br>Expire le : <?= htmlspecialchars($shInfo['expires_at']) ?><?php endif; ?>
+      </div>
+      <?php if ($shErr): ?><div class="err"><?= htmlspecialchars($shErr) ?></div><?php endif; ?>
+      <?php if (!empty($shInfo['has_password'])): ?>
+        <form method="post">
+          <input type="hidden" name="action" value="public_dl">
+          <input type="password" name="share_pass" placeholder="Mot de passe du lien" required autofocus>
+          <button type="submit">🔓 Déverrouiller &amp; Télécharger</button>
+        </form>
+      <?php else: ?>
+        <a class="btn" href="?s=<?= urlencode($shToken) ?>&amp;dl=1">⬇️ Télécharger le fichier</a>
+      <?php endif; ?>
+    <?php endif; ?>
+  </div>
+</body>
+</html>
+<?php
+    exit;
+}
+
 if (empty($_SESSION['smb_user'])) {
 ?>
 <!DOCTYPE html>
@@ -363,6 +444,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with($_POST['action'] ??
             echo json_encode(['ok' => false, 'error' => $out]);
         } else {
             $decoded = json_decode($out, true) ?: [];
+            $decoded['ok'] = true;
+            echo json_encode($decoded);
+        }
+        exit;
+    } elseif ($act === 'ajax_share_create') {
+        [$rc, $out] = call_mgr([
+            '--api-share-create', $cur_user,
+            $_POST['share'] ?? 'home',
+            $_POST['item_rel'] ?? '',
+            (string)(int)($_POST['hours'] ?? 24),
+            $_POST['share_pass'] ?? ''
+        ]);
+        if ($rc !== 0) {
+            echo json_encode(['ok' => false, 'error' => $out]);
+        } else {
+            $decoded = json_decode($out, true) ?: [];
+            $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+            $host = $_SERVER['HTTP_HOST'] ?? ($ip_addr . ':8088');
+            $decoded['url'] = $scheme . '://' . $host . '/?s=' . ($decoded['token'] ?? '');
             $decoded['ok'] = true;
             echo json_encode($decoded);
         }
@@ -1507,6 +1607,7 @@ button.active-toggle { outline:2px solid var(--win-accent); }
   <button type="button" id="ctx-notepad" class="ctx-item" onclick="triggerOpenNotepadSelected()" style="display:none">📝 <span data-i18n="ctx_notepad">Ouvrir dans le Bloc-notes</span></button>
   <button type="button" id="ctx-newtab" class="ctx-item" onclick="triggerOpenNewTabSelected()">🗂️ <span data-i18n="ctx_newtab">Ouvrir dans un nouvel onglet</span></button>
   <button type="button" id="ctx-newwin" class="ctx-item" onclick="triggerOpenNewWindowSelected()">🪟 <span data-i18n="ctx_newwin">Ouvrir dans une nouvelle fenêtre</span></button>
+  <button type="button" id="ctx-share-link" class="ctx-item" onclick="triggerShareLinkSelected()" style="display:none">🔗 <span data-i18n="ctx_share_link">Partager (lien temporaire)</span></button>
   <button type="button" id="ctx-desktop-sc" class="ctx-item" onclick="triggerCreateDesktopShortcutSelected()">🔗 <span data-i18n="ctx_shortcut">Envoyer sur le Bureau (raccourci)</span></button>
   <button type="button" id="ctx-pin" class="ctx-item" onclick="triggerPinSelected()">📌 Quick Access</button>
   <div class="ctx-sep"></div>
@@ -1534,6 +1635,41 @@ button.active-toggle { outline:2px solid var(--win-accent); }
       <div class="act-row" style="justify-content:flex-end">
         <button type="button" class="btn-win sec" onclick="closeModal('modal-mkdir')" data-i18n="btn_cancel">Annuler</button>
         <button type="submit" class="btn-win" data-i18n="btn_create_plain">Créer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="modal-share-link" class="win-modal-bg" onclick="if(event.target===this) closeModal('modal-share-link')">
+  <div class="win-modal" style="max-width:460px">
+    <h3>🔗 <span data-i18n="ctx_share_link">Partager (lien temporaire)</span></h3>
+    <form onsubmit="submitShareLink(event)" class="act-stack">
+      <input id="share-item-rel" type="hidden" value="">
+      <div style="font-size:.86rem;margin-bottom:4px"><strong id="share-item-name"></strong></div>
+      <div>
+        <small style="color:var(--win-muted)" data-i18n="sh_exp">Expiration</small>
+        <select id="share-hours">
+          <option value="1">1 heure / 1 hour</option>
+          <option value="24" selected>24 heures / 24 hours</option>
+          <option value="168">7 jours / 7 days</option>
+          <option value="720">30 jours / 30 days</option>
+          <option value="0">Sans expiration / Never</option>
+        </select>
+      </div>
+      <div>
+        <small style="color:var(--win-muted)" data-i18n="sh_pass">Mot de passe (optionnel)</small>
+        <input id="share-pass" type="password" placeholder="Laisser vide = accès libre">
+      </div>
+      <div id="share-result-box" style="display:none;margin-top:8px;padding:10px;border-radius:8px;background:var(--win-bg);border:1px solid var(--ok)">
+        <small style="color:var(--ok);font-weight:600" data-i18n="sh_ready">Lien prêt à partager :</small>
+        <div class="act-row" style="margin-top:6px">
+          <input id="share-url-out" type="text" readonly style="flex:1;font-family:monospace;font-size:.8rem">
+          <button type="button" class="btn-win" onclick="copyGeneratedShareLink()" data-i18n="cmd_copy">Copier</button>
+        </div>
+      </div>
+      <div class="act-row" style="justify-content:flex-end;margin-top:10px">
+        <button type="button" class="btn-win sec" onclick="closeModal('modal-share-link')" data-i18n="btn_close">Fermer</button>
+        <button type="submit" class="btn-win" data-i18n="sh_gen">Générer le lien</button>
       </div>
     </form>
   </div>
@@ -1710,6 +1846,11 @@ const I18N = {
     ctx_newtab: 'Ouvrir dans un nouvel onglet',
     ctx_newwin: 'Ouvrir dans une nouvelle fenêtre',
     ctx_shortcut: 'Envoyer sur le Bureau (raccourci)',
+    ctx_share_link: 'Partager (lien temporaire)',
+    sh_exp: 'Expiration',
+    sh_pass: 'Mot de passe (optionnel)',
+    sh_ready: 'Lien prêt à partager :',
+    sh_gen: 'Générer le lien',
     ctx_refresh: 'Actualiser',
     dir_type: 'Dossier de fichiers',
     file_type: 'Fichier',
@@ -1865,6 +2006,11 @@ const I18N = {
     ctx_newtab: 'Open in new tab',
     ctx_newwin: 'Open in new window',
     ctx_shortcut: 'Send to Desktop (shortcut)',
+    ctx_share_link: 'Share (temporary link)',
+    sh_exp: 'Expiration',
+    sh_pass: 'Password (optional)',
+    sh_ready: 'Link ready to share:',
+    sh_gen: 'Generate link',
     ctx_refresh: 'Refresh',
     dir_type: 'File folder',
     file_type: 'File',
@@ -4578,6 +4724,7 @@ function showItemContextMenu(x, y, meta) {
   document.getElementById('ctx-newwin').style.display = singleDir ? 'flex' : 'none';
   document.getElementById('ctx-pin').style.display = selList.some(i => i.is_dir) ? 'flex' : 'none';
   document.getElementById('ctx-rename').style.display = selList.length === 1 ? 'flex' : 'none';
+  document.getElementById('ctx-share-link').style.display = (selList.length === 1 && !selList[0].is_dir) ? 'flex' : 'none';
   document.getElementById('ctx-paste').style.display = hasCb ? 'flex' : 'none';
 
   const menu = document.getElementById('win-ctx-menu');
@@ -4632,6 +4779,44 @@ function triggerDownloadSelected() {
   if (selList.length === 1 && !selList[0].is_dir) {
     window.location.href = `/?share=${encodeURIComponent(meta.explorerState.data.current_share || 'home')}&download_file=${encodeURIComponent(selList[0].rel)}`;
   }
+}
+function triggerShareLinkSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (selList.length !== 1 || selList[0].is_dir) return;
+  document.getElementById('share-item-rel').value = selList[0].rel;
+  document.getElementById('share-item-name').textContent = '📄 ' + selList[0].name;
+  document.getElementById('share-pass').value = '';
+  document.getElementById('share-result-box').style.display = 'none';
+  hideContextMenus();
+  openModal('modal-share-link');
+}
+async function submitShareLink(e) {
+  e.preventDefault();
+  const meta = getActiveExplorerMeta();
+  const rel = document.getElementById('share-item-rel').value;
+  if (!meta || !rel) return;
+  const res = await postExplorerAction({
+    action: 'ajax_share_create',
+    share: meta.explorerState.data.current_share || 'home',
+    item_rel: rel,
+    hours: document.getElementById('share-hours').value,
+    share_pass: document.getElementById('share-pass').value
+  });
+  if (!res.ok) {
+    showAjaxError(res.error || 'Error');
+    return;
+  }
+  const out = document.getElementById('share-url-out');
+  out.value = res.url || '';
+  document.getElementById('share-result-box').style.display = 'block';
+  out.focus(); out.select();
+}
+function copyGeneratedShareLink() {
+  const val = document.getElementById('share-url-out').value;
+  if (!val) return;
+  navigator.clipboard?.writeText(val).then(() => showToast('Lien copié !', 'ok'));
 }
 function triggerRenameSelected() {
   const meta = getActiveExplorerMeta();
