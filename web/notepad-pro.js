@@ -32,6 +32,28 @@
     return tmp.value.replace(/\n{3,}/g, '\n\n').trim();
   }
 
+  function sanitizeHtml(rawHtml) {
+    try {
+      const doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+      doc.querySelectorAll('script,iframe,object,embed,applet,form,meta,base,link').forEach(el => el.remove());
+      doc.body.querySelectorAll('*').forEach(el => {
+        for (const attr of Array.from(el.attributes)) {
+          const n = attr.name.toLowerCase();
+          const v = String(attr.value || '').trim().toLowerCase();
+          if (n.startsWith('on')) {
+            el.removeAttribute(attr.name);
+          } else if ((n === 'href' || n === 'src' || n === 'xlink:href') &&
+                     (v.startsWith('javascript:') || v.startsWith('vbscript:') || v.startsWith('data:text/html'))) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      });
+      return doc.body.innerHTML;
+    } catch (e) {
+      return escHtml(rawHtml || '');
+    }
+  }
+
   function downloadBlob(content, filename, mime) {
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -298,7 +320,7 @@
       state.curCh = Math.max(0, Math.min(state.book.chapters.length - 1, idx));
       const ch = state.book.chapters[state.curCh];
       chTitleInp.value = ch.title || '';
-      richEl.innerHTML = ch.html || '';
+      richEl.innerHTML = sanitizeHtml(ch.html || '');
       plainEl.value = ch.html || '';
       updateStats();
       renderEpubSidebar();
@@ -448,7 +470,7 @@ ${bodySec}
             </div>
           </div>
           <div style="flex:1;min-height:0;display:flex;justify-content:center;padding:12px;background:rgba(0,0,0,0.3);overflow:auto">
-            <iframe id="er-frame" style="width:540px;height:100%;border:1px solid var(--win-border);border-radius:10px;background:#fff;box-shadow:0 12px 32px rgba(0,0,0,0.45)"></iframe>
+            <iframe id="er-frame" sandbox="" style="width:540px;height:100%;border:1px solid var(--win-border);border-radius:10px;background:#fff;box-shadow:0 12px 32px rgba(0,0,0,0.45)"></iframe>
           </div>
         </div>
       `;
@@ -530,7 +552,7 @@ ${bodySec}
           } else {
             if (snap.mode && snap.mode !== state.mode) setMode(snap.mode);
             plainEl.value = snap.plain || '';
-            richEl.innerHTML = snap.rich || '';
+            richEl.innerHTML = sanitizeHtml(snap.rich || '');
             updateStats();
           }
           state.dirty = true;

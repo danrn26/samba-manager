@@ -75,7 +75,7 @@ chown -R www-data:www-data "${APP_BASE}/web" "${APP_BASE}/tmp"
 chmod 750 "${APP_BASE}/bin/samba-manager-db.py" "${APP_BASE}/bin/samba-manager-socketd.py"
 [[ -f "${APP_BASE}/bin/smb-dfree.sh" ]] && chmod 755 "${APP_BASE}/bin/smb-dfree.sh"
 chmod 775 "${APP_BASE}/tmp"
-chmod 777 "${DATA_DIR}/global"
+chmod 1777 "${DATA_DIR}/global"
 
 echo "🗄️  [3/6] Configuring MariaDB..."
 systemctl enable --now mariadb
@@ -116,9 +116,26 @@ PHPINI
 
 grep -q "Listen ${WEB_PORT}" /etc/apache2/ports.conf || echo "Listen ${WEB_PORT}" >> /etc/apache2/ports.conf
 
+a2enmod ssl headers >/dev/null
+SERVER_IP_TLS="$(hostname -I | awk '{print $1}')"
+if [[ ! -f /etc/ssl/certs/samba-manager.crt ]]; then
+  openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+    -keyout /etc/ssl/private/samba-manager.key \
+    -out /etc/ssl/certs/samba-manager.crt \
+    -subj "/CN=$(hostname)" \
+    -addext "subjectAltName=DNS:$(hostname),DNS:localhost,IP:127.0.0.1,IP:${SERVER_IP_TLS}" >/dev/null 2>&1
+  chmod 600 /etc/ssl/private/samba-manager.key
+fi
+
 cat <<VHOST > /etc/apache2/sites-available/samba-manager.conf
 <VirtualHost *:${WEB_PORT}>
     DocumentRoot ${APP_BASE}/web
+    SSLEngine on
+    SSLCertificateFile /etc/ssl/certs/samba-manager.crt
+    SSLCertificateKeyFile /etc/ssl/private/samba-manager.key
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "same-origin"
     <Directory ${APP_BASE}/web>
         Options -Indexes +FollowSymLinks
         AllowOverride All
@@ -165,7 +182,9 @@ python3 "${APP_BASE}/bin/samba-manager-db.py" --api-set-admins "${ADMIN_USER}" |
 # Ouvrir les ports dans UFW si actif
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
   ufw allow "${WEB_PORT}/tcp" >/dev/null || true
-  ufw allow 445/tcp >/dev/null || true
+  ufw allow from 10.0.0.0/8 to any port 445 proto tcp >/dev/null || true
+  ufw allow from 172.16.0.0/12 to any port 445 proto tcp >/dev/null || true
+  ufw allow from 192.168.0.0/16 to any port 445 proto tcp >/dev/null || true
   ufw allow 51820/udp >/dev/null || true
 fi
 
@@ -174,7 +193,7 @@ echo ""
 echo "============================================================"
 echo "✅ Samba Manager installed successfully!"
 echo "============================================================"
-echo "🌐 Web Desktop : http://${SERVER_IP}:${WEB_PORT}"
+echo "🌐 Web Desktop : https://${SERVER_IP}:${WEB_PORT}"
 echo "👤 Admin user  : ${ADMIN_USER}"
 echo "📁 Data path   : ${DATA_DIR}"
 echo "💾 Backups     : ${BACKUP_DIR}"

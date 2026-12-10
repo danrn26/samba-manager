@@ -254,8 +254,30 @@ def save_epub_file(username, target_path, base_real, payload_json):
     norm_rel = os.path.relpath(target_path, base_real).replace(os.sep, "/")
     return {"ok": True, "rel": norm_rel, "name": os.path.basename(target_path)}
 
+def _run_calibre_unprivileged(ebook_bin, in_path, out_path, tmpd):
+    import subprocess
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": tmpd,
+        "CALIBRE_CONFIG_DIRECTORY": tmpd,
+        "TMPDIR": tmpd,
+    }
+    run_kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240, env=env)
+    try:
+        nb = pwd.getpwnam("nobody")
+        for root_d, dirs, files in os.walk(tmpd):
+            os.chown(root_d, nb.pw_uid, nb.pw_gid)
+            for f in files:
+                os.chown(os.path.join(root_d, f), nb.pw_uid, nb.pw_gid)
+        os.chmod(tmpd, 0o700)
+        run_kw["user"] = nb.pw_uid
+        run_kw["group"] = nb.pw_gid
+    except Exception:
+        pass
+    return subprocess.run([ebook_bin, in_path, out_path], **run_kw)
+
 def convert_epub_format(username, target_dir, base_name, out_fmt, payload_json, base_real):
-    import shutil, subprocess, tempfile
+    import shutil, tempfile
     ebook_bin = shutil.which("ebook-convert")
     if not ebook_bin:
         raise RuntimeError("Calibre (ebook-convert) is not installed on the server. Run: apt install -y calibre")
@@ -268,7 +290,6 @@ def convert_epub_format(username, target_dir, base_name, out_fmt, payload_json, 
     clean_base = re.sub(r"[^a-zA-Z0-9._ -]", "_", clean_base).strip() or "book"
     os.makedirs(target_dir, exist_ok=True)
 
-    # Anti-écrasement : trouve un nom libre
     out_name = f"{clean_base}.{fmt}"
     out_path = os.path.join(target_dir, out_name)
     idx = 1
@@ -281,10 +302,7 @@ def convert_epub_format(username, target_dir, base_name, out_fmt, payload_json, 
         tmp_epub = os.path.join(tmpd, "source.epub")
         save_epub_file(username, tmp_epub, tmpd, payload_json)
         tmp_out = os.path.join(tmpd, f"output.{fmt}")
-        proc = subprocess.run(
-            [ebook_bin, tmp_epub, tmp_out],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240
-        )
+        proc = _run_calibre_unprivileged(ebook_bin, tmp_epub, tmp_out, tmpd)
         if proc.returncode != 0 or not os.path.isfile(tmp_out):
             err = (proc.stderr or proc.stdout or "Conversion failed").strip()[-350:]
             raise RuntimeError(f"ebook-convert error: {err}")
@@ -301,7 +319,7 @@ def convert_epub_format(username, target_dir, base_name, out_fmt, payload_json, 
     return {"ok": True, "rel": norm_rel, "name": out_name, "format": fmt}
 
 def import_file_as_epub(staged_path, orig_filename):
-    import shutil, subprocess, tempfile
+    import shutil, tempfile
     try:
         if not os.path.isfile(staged_path):
             raise RuntimeError("Uploaded file not found.")
@@ -317,10 +335,7 @@ def import_file_as_epub(staged_path, orig_filename):
             safe_in = os.path.join(tmpd, "input" + (ext or ".bin"))
             shutil.copy2(staged_path, safe_in)
             out_epub = os.path.join(tmpd, "converted.epub")
-            proc = subprocess.run(
-                [ebook_bin, safe_in, out_epub],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240
-            )
+            proc = _run_calibre_unprivileged(ebook_bin, safe_in, out_epub, tmpd)
             if proc.returncode != 0 or not os.path.isfile(out_epub):
                 err = (proc.stderr or proc.stdout or "Import conversion failed").strip()[-350:]
                 raise RuntimeError(f"ebook-convert error: {err}")

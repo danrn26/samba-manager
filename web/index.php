@@ -1,5 +1,16 @@
 <?php
+$is_https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['SERVER_PORT'] ?? '') == 443);
+session_set_cookie_params([
+    'lifetime' => 0,
+    'path' => '/',
+    'secure' => $is_https,
+    'httponly' => true,
+    'samesite' => 'Lax',
+]);
 session_start();
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: SAMEORIGIN');
+header('Referrer-Policy: same-origin');
 set_time_limit(300);
 if (empty($_SESSION['csrf'])) { $_SESSION['csrf'] = bin2hex(random_bytes(16)); }
 
@@ -31,7 +42,15 @@ if (isset($_GET['logout'])) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login') {
-    if (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) {
+    $client_ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rl_file = TMP_UPLOAD_DIR . '/rl_' . hash('sha256', $client_ip) . '.json';
+    $now = time();
+    $rl = is_file($rl_file) ? (json_decode(@file_get_contents($rl_file), true) ?: []) : [];
+    $rl = array_values(array_filter($rl, fn($ts) => ($now - (int)$ts) < 900));
+
+    if (count($rl) >= 5) {
+        $login_err = 'Too many failed attempts. Please wait 15 minutes. / Trop de tentatives, patientez 15 min.';
+    } elseif (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) {
         $login_err = 'Session expired / Session expirée.';
     } else {
         $u = trim($_POST['username'] ?? '');
@@ -39,6 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
         [$rc, $out] = call_mgr(['--api-auth', $u, $p]);
         $auth = json_decode($out, true);
         if ($rc === 0 && !empty($auth['ok'])) {
+            if (is_file($rl_file)) @unlink($rl_file);
             session_regenerate_id(true);
             $_SESSION['smb_user'] = $auth['user'];
             $_SESSION['is_admin'] = !empty($auth['is_admin']);
@@ -46,6 +66,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
             header('Location: /');
             exit;
         }
+        $rl[] = $now;
+        if (!is_dir(TMP_UPLOAD_DIR)) @mkdir(TMP_UPLOAD_DIR, 0775, true);
+        @file_put_contents($rl_file, json_encode($rl));
+        error_log("SambaManager auth failure user=" . preg_replace('/[^a-zA-Z0-9._-]/', '_', $u) . " rhost={$client_ip}");
+        usleep(400000);
         $login_err = $auth['error'] ?? ($out ?: 'Invalid credentials.');
     }
 }
@@ -4980,6 +5005,6 @@ openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) 
 const initFlash = document.getElementById('desktop-flash');
 if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
-<script src="/notepad-pro.js?v=3.3.1"></script>
+<script src="/notepad-pro.js?v=3.3.2"></script>
 </body>
 </html>
