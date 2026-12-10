@@ -2954,6 +2954,42 @@ async function openEpubEditor(share = 'home', rel = '', name = '') {
   return meta;
 }
 
+
+
+(function mountEpubIconClean() {
+  function addIcon() {
+    if (document.getElementById('desk-epub-studio')) return;
+    const allEls = Array.from(document.querySelectorAll('div, button'));
+    const calcEl = allEls.find(el => {
+      if (el.children.length > 3) return false;
+      const txt = (el.textContent || '').trim();
+      return (txt === 'Calculator' || txt === 'Calculatrice') && el.offsetParent !== null;
+    });
+    if (!calcEl || !calcEl.parentNode) return;
+    const epubEl = calcEl.cloneNode(true);
+    epubEl.id = 'desk-epub-studio';
+    epubEl.removeAttribute('onclick');
+    epubEl.removeAttribute('ondblclick');
+    const children = epubEl.querySelectorAll('*');
+    if (children.length >= 2) {
+      children[0].textContent = '📖';
+      children[children.length - 1].textContent = 'EPUB Studio';
+      children[children.length - 1].removeAttribute('data-i18n');
+    } else {
+      epubEl.innerHTML = '<div style="font-size:2rem">📖</div><div>EPUB Studio</div>';
+    }
+    epubEl.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof openEpubEditor === 'function') openEpubEditor('home', '', '');
+    });
+    calcEl.insertAdjacentElement('afterend', epubEl);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addIcon);
+  else addIcon();
+  setTimeout(addIcon, 300);
+})();
+
 </script>
 </body>
 </html>
