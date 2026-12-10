@@ -7,12 +7,15 @@
     const isEpub = forceEpub || window.isEpubFile(name || rel);
     const isNew = !rel;
     const winKey = isNew ? ('np_pro_' + Date.now()) : ('np_pro_' + share + '::' + rel);
+    const userKey = (typeof CUR_USER !== 'undefined' ? CUR_USER : 'user');
+    const langVal = (typeof currentLang !== 'undefined' ? currentLang : 'en');
+    const draftKey = 'np_pro_draft_' + userKey + '_' + (isNew ? 'untitled' : (share + '::' + rel));
 
     const meta = createOSWindow({
       title: isNew ? (isEpub ? 'Notepad Pro — EPUB' : 'Notepad Pro') : ('Notepad Pro — ' + (name || rel)),
       icon: isEpub ? '📖' : '📝',
-      width: isEpub ? 1060 : 940,
-      height: 660,
+      width: isEpub ? 1080 : 960,
+      height: 670,
       type: 'notepad',
       singletonKey: winKey
     });
@@ -22,13 +25,14 @@
       share: share || 'home',
       rel: rel || '',
       name: name || (isEpub ? 'book.epub' : 'note.txt'),
-      mode: isEpub ? 'rich' : 'text', // 'text' | 'rich'
+      mode: isEpub ? 'rich' : 'text',
       epubMode: isEpub,
       wrap: true,
       fontSize: 15,
       curCh: 0,
+      dirty: false,
       book: {
-        metadata: { title: 'Untitled Book', author: (typeof CUR_USER !== 'undefined' ? CUR_USER : ''), language: (typeof CUR_LANG !== 'undefined' ? CUR_LANG : 'en'), publisher: '', description: '' },
+        metadata: { title: 'Untitled Book', author: userKey, language: langVal, publisher: '', description: '' },
         chapters: [{ id: 'chap_1', title: 'Chapter 1', html: '<h1>Chapter 1</h1><p></p>' }],
         css: 'body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; }\nh1, h2, h3 { font-family: sans-serif; }\np { text-indent: 1.2em; margin: 0.4em 0; }',
         cover_b64: ''
@@ -41,7 +45,7 @@
         <div class="np-toolbar" style="flex-wrap:wrap;gap:5px;padding:6px 8px">
           <div class="win-cmd-group">
             <button type="button" class="cmd-btn np-new" title="Nouveau / New">📄</button>
-            <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="fichier.txt ou livre.epub" style="width:190px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
+            <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="fichier.txt ou livre.epub" style="width:185px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
             <button type="button" class="cmd-btn primary np-save" title="Enregistrer (Ctrl+S)">💾 Save</button>
             <button type="button" class="cmd-btn np-dl" ${isNew ? 'style="display:none"' : ''} title="Télécharger">⬇️</button>
             <button type="button" class="cmd-btn np-print" title="Imprimer / PDF (Ctrl+P)">🖨️</button>
@@ -64,6 +68,15 @@
           </div>
         </div>
 
+        <!-- Bannière de récupération auto-save -->
+        <div class="np-draft-bar" style="display:none;padding:6px 12px;background:rgba(245,158,11,0.18);border-bottom:1px solid #f59e0b;align-items:center;justify-content:space-between;gap:8px;font-size:.8rem">
+          <span class="np-draft-msg">💾 Brouillon auto-sauvegardé disponible.</span>
+          <div class="win-cmd-group">
+            <button type="button" class="cmd-btn primary np-draft-restore">Restaurer</button>
+            <button type="button" class="cmd-btn np-draft-discard">Ignorer</button>
+          </div>
+        </div>
+
         <!-- Barre Rechercher / Remplacer -->
         <div class="np-find-bar" style="display:none;padding:6px 10px;gap:6px;align-items:center;border-bottom:1px solid var(--win-border);background:var(--win-surface);flex-wrap:wrap">
           <input type="text" class="np-find-in" placeholder="Rechercher..." style="padding:4px 8px;font-size:.8rem;width:180px">
@@ -74,33 +87,53 @@
           <button type="button" class="cmd-btn np-find-close" style="margin-left:auto">✖</button>
         </div>
 
-        <!-- Barre de formatage WYSIWYG -->
-        <div class="np-fmt-bar" style="display:${state.mode === 'rich' ? 'flex' : 'none'};flex-wrap:wrap;gap:4px;padding:5px 10px;border-bottom:1px solid var(--win-border);background:var(--win-surface)">
+        <!-- Barre de formatage WYSIWYG enrichie -->
+        <div class="np-fmt-bar" style="display:${state.mode === 'rich' ? 'flex' : 'none'};flex-wrap:wrap;gap:4px;padding:5px 10px;border-bottom:1px solid var(--win-border);background:var(--win-surface);align-items:center">
           <button type="button" class="cmd-btn" data-cmd="undo" title="Annuler">↶</button>
           <button type="button" class="cmd-btn" data-cmd="redo" title="Rétablir">↷</button>
           <div class="cmd-sep"></div>
-          <button type="button" class="cmd-btn" data-cmd="bold"><b>B</b></button>
-          <button type="button" class="cmd-btn" data-cmd="italic"><i>I</i></button>
-          <button type="button" class="cmd-btn" data-cmd="underline"><u>U</u></button>
-          <button type="button" class="cmd-btn" data-cmd="strikeThrough"><s>S</s></button>
+          <select class="np-font-family" title="Police" style="width:auto;padding:3px 6px;font-size:.78rem">
+            <option value="Georgia, serif">Georgia</option>
+            <option value="'Segoe UI', Arial, sans-serif">Segoe UI</option>
+            <option value="Arial, sans-serif">Arial</option>
+            <option value="'Times New Roman', serif">Times New Roman</option>
+            <option value="Verdana, sans-serif">Verdana</option>
+            <option value="'Courier New', monospace">Courier New</option>
+          </select>
+          <div class="cmd-sep"></div>
+          <button type="button" class="cmd-btn" data-cmd="bold" title="Gras"><b>B</b></button>
+          <button type="button" class="cmd-btn" data-cmd="italic" title="Italique"><i>I</i></button>
+          <button type="button" class="cmd-btn" data-cmd="underline" title="Souligné"><u>U</u></button>
+          <button type="button" class="cmd-btn" data-cmd="strikeThrough" title="Barré"><s>S</s></button>
+          <label class="cmd-btn" title="Couleur du texte" style="gap:3px;padding:3px 6px">
+            🎨<input type="color" class="np-fore-color" value="#1a1a1a" style="width:18px;height:18px;padding:0;border:none;background:none;cursor:pointer">
+          </label>
+          <label class="cmd-btn" title="Surligner" style="gap:3px;padding:3px 6px">
+            🖍️<input type="color" class="np-hilite-color" value="#fef08a" style="width:18px;height:18px;padding:0;border:none;background:none;cursor:pointer">
+          </label>
           <div class="cmd-sep"></div>
           <button type="button" class="cmd-btn" data-blk="H1">H1</button>
           <button type="button" class="cmd-btn" data-blk="H2">H2</button>
           <button type="button" class="cmd-btn" data-blk="H3">H3</button>
           <button type="button" class="cmd-btn" data-blk="P">P</button>
-          <button type="button" class="cmd-btn" data-blk="BLOCKQUOTE">❝</button>
+          <button type="button" class="cmd-btn" data-blk="BLOCKQUOTE" title="Citation">❝</button>
           <div class="cmd-sep"></div>
-          <button type="button" class="cmd-btn" data-cmd="insertUnorderedList">•</button>
-          <button type="button" class="cmd-btn" data-cmd="insertOrderedList">1.</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyLeft">⬅</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyCenter">⬌</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyRight">➡</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyFull">☰</button>
-          <button type="button" class="cmd-btn" data-cmd="insertHorizontalRule">―</button>
+          <button type="button" class="cmd-btn" data-cmd="insertUnorderedList" title="Liste à puces">•</button>
+          <button type="button" class="cmd-btn" data-cmd="insertOrderedList" title="Liste numérotée">1.</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyLeft" title="Aligner à gauche">⬅</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyCenter" title="Centrer">⬌</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyRight" title="Aligner à droite">➡</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyFull" title="Justifier">☰</button>
+          <div class="cmd-sep"></div>
+          <button type="button" class="cmd-btn np-ins-img" title="Insérer une image">🖼️</button>
+          <input type="file" class="np-ins-img-inp" accept="image/*" style="display:none">
+          <button type="button" class="cmd-btn np-ins-tbl" title="Insérer un tableau">▦</button>
+          <button type="button" class="cmd-btn np-ins-link" title="Insérer un lien">🔗</button>
+          <button type="button" class="cmd-btn" data-cmd="insertHorizontalRule" title="Ligne horizontale">―</button>
           <button type="button" class="cmd-btn" data-cmd="removeFormat" title="Effacer le format">🧹</button>
         </div>
 
-        <!-- Zone principale (Panneau EPUB optionnel + Éditeur) -->
+        <!-- Zone principale -->
         <div style="display:flex;flex:1;min-height:0">
           <div class="np-epub-side" style="display:${state.epubMode ? 'flex' : 'none'};width:250px;flex-shrink:0;border-right:1px solid var(--win-border);flex-direction:column;background:var(--win-surface);overflow-y:auto;padding:10px;gap:10px"></div>
 
@@ -117,6 +150,7 @@
         <!-- Barre d'état -->
         <div style="padding:4px 12px;font-size:.76rem;color:var(--win-muted);border-top:1px solid var(--win-border);display:flex;justify-content:space-between;background:var(--win-surface)">
           <span class="np-stats">0 mots · 0 car. · 1 ligne</span>
+          <span class="np-autosave-lbl" style="color:var(--ok)"></span>
           <span class="np-status-lbl">${state.epubMode ? 'EPUB 3' : 'UTF-8'}</span>
         </div>
       </div>
@@ -127,21 +161,43 @@
     const pathInp = meta.bodyEl.querySelector('.np-path');
     const fmtBar = meta.bodyEl.querySelector('.np-fmt-bar');
     const findBar = meta.bodyEl.querySelector('.np-find-bar');
+    const draftBar = meta.bodyEl.querySelector('.np-draft-bar');
+    const draftMsg = meta.bodyEl.querySelector('.np-draft-msg');
     const epubSide = meta.bodyEl.querySelector('.np-epub-side');
     const chBar = meta.bodyEl.querySelector('.np-ch-bar');
     const chTitleInp = meta.bodyEl.querySelector('.np-ch-title');
     const statsEl = meta.bodyEl.querySelector('.np-stats');
+    const autoSaveLbl = meta.bodyEl.querySelector('.np-autosave-lbl');
     const statusLbl = meta.bodyEl.querySelector('.np-status-lbl');
     const modeBtn = meta.bodyEl.querySelector('.np-mode-btn');
     const epubBtn = meta.bodyEl.querySelector('.np-epub-btn');
     const dlBtn = meta.bodyEl.querySelector('.np-dl');
+
+    let savedRange = null;
+    function saveSelection() {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && richEl.contains(sel.anchorNode)) {
+        savedRange = sel.getRangeAt(0).cloneRange();
+      }
+    }
+    function restoreSelection() {
+      richEl.focus();
+      if (savedRange) {
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(savedRange);
+      }
+    }
+    richEl.addEventListener('mouseup', saveSelection);
+    richEl.addEventListener('keyup', saveSelection);
 
     function updateStats() {
       const txt = state.mode === 'rich' ? (richEl.innerText || '') : (plainEl.value || '');
       const trimmed = txt.trim();
       const words = trimmed ? trimmed.split(/\s+/).length : 0;
       const lines = txt ? txt.split('\n').length : 1;
-      statsEl.textContent = `${words} mots · ${txt.length} car. · ${lines} ligne(s)`;
+      const mins = Math.max(1, Math.ceil(words / 220));
+      statsEl.textContent = `${words} mots (~${mins} min) · ${txt.length} car. · ${lines} ligne(s)`;
     }
 
     function syncChapterFromEditor() {
@@ -161,6 +217,58 @@
       updateStats();
       renderEpubSidebar();
     }
+
+    function saveDraftLocally() {
+      if (!state.dirty) return;
+      try {
+        if (state.epubMode) syncChapterFromEditor();
+        const snap = {
+          ts: Date.now(),
+          mode: state.mode,
+          epubMode: state.epubMode,
+          plain: plainEl.value,
+          rich: richEl.innerHTML,
+          book: state.epubMode ? state.book : null
+        };
+        localStorage.setItem(draftKey, JSON.stringify(snap));
+        const hm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        autoSaveLbl.textContent = `Brouillon auto : ${hm}`;
+      } catch (e) {}
+    }
+
+    function checkExistingDraft() {
+      try {
+        const raw = localStorage.getItem(draftKey);
+        if (!raw) return;
+        const snap = JSON.parse(raw);
+        if (!snap || !snap.ts) return;
+        const dt = new Date(snap.ts).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+        draftMsg.textContent = `💾 Brouillon auto-sauvegardé trouvé (${dt}).`;
+        draftBar.style.display = 'flex';
+        meta.bodyEl.querySelector('.np-draft-restore').onclick = () => {
+          if (snap.epubMode && snap.book) {
+            state.book = snap.book;
+            if (!state.epubMode) epubBtn.click();
+            loadChapterToEditor(0);
+          } else {
+            if (snap.mode && snap.mode !== state.mode) setMode(snap.mode);
+            plainEl.value = snap.plain || '';
+            richEl.innerHTML = snap.rich || '';
+            updateStats();
+          }
+          state.dirty = true;
+          draftBar.style.display = 'none';
+          showToast('Brouillon restauré !', 'ok');
+        };
+        meta.bodyEl.querySelector('.np-draft-discard').onclick = () => {
+          localStorage.removeItem(draftKey);
+          draftBar.style.display = 'none';
+        };
+      } catch (e) {}
+    }
+
+    const autoSaveTimer = setInterval(saveDraftLocally, 20000);
+    meta.cleanups.push(() => clearInterval(autoSaveTimer));
 
     function renderEpubSidebar() {
       if (!state.epubMode) return;
@@ -190,6 +298,7 @@
         syncChapterFromEditor();
         const n = state.book.chapters.length + 1;
         state.book.chapters.push({ id: 'chap_' + n, title: 'Chapter ' + n, html: `<h1>Chapter ${n}</h1><p></p>` });
+        state.dirty = true;
         loadChapterToEditor(state.book.chapters.length - 1);
       };
       epubSide.querySelectorAll('.np-ep-row').forEach(r => r.onclick = (e) => {
@@ -200,31 +309,32 @@
       epubSide.querySelectorAll('.np-ep-up').forEach(b => b.onclick = () => {
         syncChapterFromEditor();
         const i = parseInt(b.dataset.i, 10);
-        if (i > 0) { [state.book.chapters[i-1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i-1]]; loadChapterToEditor(i-1); }
+        if (i > 0) { [state.book.chapters[i-1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i-1]]; state.dirty = true; loadChapterToEditor(i-1); }
       });
       epubSide.querySelectorAll('.np-ep-dn').forEach(b => b.onclick = () => {
         syncChapterFromEditor();
         const i = parseInt(b.dataset.i, 10);
-        if (i < state.book.chapters.length - 1) { [state.book.chapters[i+1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i+1]]; loadChapterToEditor(i+1); }
+        if (i < state.book.chapters.length - 1) { [state.book.chapters[i+1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i+1]]; state.dirty = true; loadChapterToEditor(i+1); }
       });
       epubSide.querySelectorAll('.np-ep-rm').forEach(b => b.onclick = () => {
         if (state.book.chapters.length <= 1) return;
         syncChapterFromEditor();
         state.book.chapters.splice(parseInt(b.dataset.i, 10), 1);
+        state.dirty = true;
         loadChapterToEditor(Math.min(state.curCh, state.book.chapters.length - 1));
       });
-      epubSide.querySelector('.np-ep-t').oninput = e => state.book.metadata.title = e.target.value;
-      epubSide.querySelector('.np-ep-a').oninput = e => state.book.metadata.author = e.target.value;
-      epubSide.querySelector('.np-ep-l').oninput = e => state.book.metadata.language = e.target.value;
+      epubSide.querySelector('.np-ep-t').oninput = e => { state.book.metadata.title = e.target.value; state.dirty = true; };
+      epubSide.querySelector('.np-ep-a').oninput = e => { state.book.metadata.author = e.target.value; state.dirty = true; };
+      epubSide.querySelector('.np-ep-l').oninput = e => { state.book.metadata.language = e.target.value; state.dirty = true; };
       epubSide.querySelector('.np-ep-cov').onchange = e => {
         const f = e.target.files[0];
         if (!f) return;
         const rd = new FileReader();
-        rd.onload = () => { state.book.cover_b64 = rd.result; renderEpubSidebar(); };
+        rd.onload = () => { state.book.cover_b64 = rd.result; state.dirty = true; renderEpubSidebar(); };
         rd.readAsDataURL(f);
       };
       const rmc = epubSide.querySelector('.np-ep-rmcov');
-      if (rmc) rmc.onclick = () => { state.book.cover_b64 = ''; renderEpubSidebar(); };
+      if (rmc) rmc.onclick = () => { state.book.cover_b64 = ''; state.dirty = true; renderEpubSidebar(); };
     }
 
     function setMode(newMode) {
@@ -281,7 +391,7 @@
         plainEl.value = s !== e
           ? plainEl.value.slice(0, s) + plainEl.value.slice(s, e).toUpperCase() + plainEl.value.slice(e)
           : plainEl.value.toUpperCase();
-        updateStats();
+        state.dirty = true; updateStats();
       }
     };
     meta.bodyEl.querySelector('.np-lower').onclick = () => {
@@ -290,31 +400,31 @@
         plainEl.value = s !== e
           ? plainEl.value.slice(0, s) + plainEl.value.slice(s, e).toLowerCase() + plainEl.value.slice(e)
           : plainEl.value.toLowerCase();
-        updateStats();
+        state.dirty = true; updateStats();
       }
     };
     meta.bodyEl.querySelector('.np-sort').onclick = () => {
       if (state.mode === 'text') {
         plainEl.value = plainEl.value.split('\n').sort((a, b) => a.localeCompare(b)).join('\n');
-        updateStats();
+        state.dirty = true; updateStats();
       }
     };
     meta.bodyEl.querySelector('.np-dedup').onclick = () => {
       if (state.mode === 'text') {
         plainEl.value = [...new Set(plainEl.value.split('\n'))].join('\n');
-        updateStats();
+        state.dirty = true; updateStats();
       }
     };
     meta.bodyEl.querySelector('.np-date').onclick = () => {
       const stamp = new Date().toLocaleString();
       if (state.mode === 'rich') {
-        richEl.focus();
+        restoreSelection();
         document.execCommand('insertText', false, stamp);
       } else {
         const s = plainEl.selectionStart;
         plainEl.value = plainEl.value.slice(0, s) + stamp + plainEl.value.slice(plainEl.selectionEnd);
       }
-      updateStats();
+      state.dirty = true; updateStats();
     };
     meta.bodyEl.querySelector('.np-print').onclick = () => {
       const w = window.open('', '_blank', 'width=820,height=700');
@@ -349,20 +459,93 @@
       const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
       if (state.mode === 'text') plainEl.value = plainEl.value.replace(rx, replIn.value);
       else richEl.innerHTML = richEl.innerHTML.replace(rx, replIn.value);
-      updateStats();
+      state.dirty = true; updateStats();
     };
 
-    // Formatage WYSIWYG
+    // Formatage WYSIWYG + Couleurs + Polices + Insertions
     fmtBar.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => {
-      richEl.focus();
+      restoreSelection();
       document.execCommand(b.dataset.cmd, false, null);
-      updateStats();
+      state.dirty = true; updateStats();
     });
     fmtBar.querySelectorAll('[data-blk]').forEach(b => b.onclick = () => {
-      richEl.focus();
+      restoreSelection();
       document.execCommand('formatBlock', false, b.dataset.blk);
-      updateStats();
+      state.dirty = true; updateStats();
     });
+    fmtBar.querySelector('.np-font-family').onchange = (e) => {
+      restoreSelection();
+      document.execCommand('fontName', false, e.target.value);
+      state.dirty = true;
+    };
+    fmtBar.querySelector('.np-fore-color').oninput = (e) => {
+      restoreSelection();
+      document.execCommand('foreColor', false, e.target.value);
+      state.dirty = true;
+    };
+    fmtBar.querySelector('.np-hilite-color').oninput = (e) => {
+      restoreSelection();
+      if (!document.execCommand('hiliteColor', false, e.target.value)) {
+        document.execCommand('backColor', false, e.target.value);
+      }
+      state.dirty = true;
+    };
+
+    // Insertion Image
+    const imgInp = fmtBar.querySelector('.np-ins-img-inp');
+    fmtBar.querySelector('.np-ins-img').onclick = () => { saveSelection(); imgInp.click(); };
+    imgInp.onchange = (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        restoreSelection();
+        document.execCommand('insertHTML', false, `<img src="${rd.result}" style="max-width:100%;height:auto;border-radius:4px;margin:6px 0"/>`);
+        state.dirty = true; updateStats();
+      };
+      rd.readAsDataURL(f);
+      imgInp.value = '';
+    };
+
+    // Insertion Tableau
+    fmtBar.querySelector('.np-ins-tbl').onclick = () => {
+      saveSelection();
+      const dim = prompt('Dimensions du tableau (lignes x colonnes, ex: 3x3) :', '3x3');
+      if (!dim) return;
+      const m = dim.match(/(\d+)\s*[xX×,]\s*(\d+)/);
+      const rows = Math.max(1, Math.min(20, parseInt(m ? m[1] : 3, 10)));
+      const cols = Math.max(1, Math.min(12, parseInt(m ? m[2] : 3, 10)));
+      let html = '<table style="border-collapse:collapse;width:100%;margin:10px 0"><tbody>';
+      for (let r = 0; r < rows; r++) {
+        html += '<tr>';
+        for (let c = 0; c < cols; c++) {
+          const tag = r === 0 ? 'th' : 'td';
+          const bg = r === 0 ? 'background:#e5e7eb;font-weight:600;' : '';
+          html += `<${tag} style="border:1px solid #9ca3af;padding:6px 8px;${bg}">${r === 0 ? 'Col ' + (c + 1) : '&nbsp;'}</${tag}>`;
+        }
+        html += '</tr>';
+      }
+      html += '</tbody></table><p></p>';
+      restoreSelection();
+      document.execCommand('insertHTML', false, html);
+      state.dirty = true; updateStats();
+    };
+
+    // Insertion Lien
+    fmtBar.querySelector('.np-ins-link').onclick = () => {
+      saveSelection();
+      const url = prompt('URL du lien (ex: https://...) :', 'https://');
+      if (!url || url === 'https://') return;
+      restoreSelection();
+      const sel = window.getSelection();
+      if (sel && sel.toString().trim()) {
+        document.execCommand('createLink', false, url);
+      } else {
+        const lbl = prompt('Texte du lien :', url) || url;
+        document.execCommand('insertHTML', false, `<a href="${escHtml(url)}" target="_blank" rel="noopener">${escHtml(lbl)}</a>`);
+      }
+      state.dirty = true; updateStats();
+    };
 
     // Sauvegarde (TXT ou EPUB)
     async function saveFile() {
@@ -377,6 +560,10 @@
         });
         if (!res.ok) { showAjaxError(res.error || 'EPUB save error'); return; }
         state.rel = res.rel; state.name = res.name; pathInp.value = res.rel;
+        state.dirty = false;
+        localStorage.removeItem(draftKey);
+        draftBar.style.display = 'none';
+        autoSaveLbl.textContent = '';
         dlBtn.style.display = 'inline-flex';
         showToast('EPUB enregistré !', 'ok');
       } else {
@@ -389,6 +576,10 @@
         });
         if (!res.ok) { showAjaxError(res.error || 'Save error'); return; }
         state.rel = res.rel || targetRel; pathInp.value = state.rel;
+        state.dirty = false;
+        localStorage.removeItem(draftKey);
+        draftBar.style.display = 'none';
+        autoSaveLbl.textContent = '';
         dlBtn.style.display = 'inline-flex';
         showToast('Fichier enregistré !', 'ok');
       }
@@ -404,10 +595,11 @@
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); findBar.style.display = 'flex'; findIn.focus(); }
     });
 
-    plainEl.addEventListener('input', updateStats);
-    richEl.addEventListener('input', updateStats);
+    plainEl.addEventListener('input', () => { state.dirty = true; updateStats(); });
+    richEl.addEventListener('input', () => { state.dirty = true; updateStats(); });
     chTitleInp.addEventListener('input', () => {
       if (state.book.chapters[state.curCh]) state.book.chapters[state.curCh].title = chTitleInp.value;
+      state.dirty = true;
     });
 
     // Chargement fichier existant
@@ -420,23 +612,25 @@
           state.book.css = res.css || state.book.css;
           state.book.cover_b64 = res.cover_b64 || '';
           loadChapterToEditor(0);
+          checkExistingDraft();
         });
       } else {
         postExplorerAction({ action: 'ajax_read_file', share: state.share, item_rel: state.rel }).then(res => {
           if (!res.ok) { showAjaxError(res.error || 'Read error'); return; }
           plainEl.value = res.content || '';
           updateStats();
+          checkExistingDraft();
         });
       }
-    } else if (state.epubMode) {
-      loadChapterToEditor(0);
+    } else {
+      if (state.epubMode) loadChapterToEditor(0);
+      checkExistingDraft();
     }
 
     updateStats();
     return meta;
   }
 
-  // Remplace les fonctions Notepad existantes par Notepad Pro
   window.openNotepadWindow = function () { return buildNotepadPro('home', '', '', false); };
   window.openNotepadWithFile = function (share, rel, name) { return buildNotepadPro(share, rel, name, window.isEpubFile(name || rel)); };
   window.openEpubEditor = function (share = 'home', rel = '', name = '') { return buildNotepadPro(share, rel, name, true); };
