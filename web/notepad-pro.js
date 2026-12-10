@@ -382,7 +382,7 @@
       } else {
         const content = state.mode === 'rich' ? richEl.innerHTML : plainEl.value;
         const res = await postExplorerAction({
-          action: 'ajax_file_write',
+          action: 'ajax_write_file',
           share: state.share,
           item_rel: targetRel,
           content: content
@@ -422,7 +422,7 @@
           loadChapterToEditor(0);
         });
       } else {
-        postExplorerAction({ action: 'ajax_file_read', share: state.share, item_rel: state.rel }).then(res => {
+        postExplorerAction({ action: 'ajax_read_file', share: state.share, item_rel: state.rel }).then(res => {
           if (!res.ok) { showAjaxError(res.error || 'Read error'); return; }
           plainEl.value = res.content || '';
           updateStats();

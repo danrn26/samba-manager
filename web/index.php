@@ -182,7 +182,6 @@ function setLoginLang(l) {
 }
 setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'fr');
 </script>
-<script src="/notepad-pro.js?v=3.2.0"></script>
 </body>
 </html>
 <?php
@@ -4939,5 +4938,6 @@ openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) 
 const initFlash = document.getElementById('desktop-flash');
 if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
+<script src="/notepad-pro.js?v=3.2.1"></script>
 </body>
 </html>
