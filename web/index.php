@@ -1453,6 +1453,7 @@ button.active-toggle { outline:2px solid var(--win-accent); }
     <button type="button" class="admin-tab-btn" data-atab="schedule">🗓️ <span data-i18n="tab_schedule">Schedule</span></button>
     <button type="button" class="admin-tab-btn" data-atab="disk">💿 <span data-i18n="tab_disk">Disk</span></button>
     <button type="button" class="admin-tab-btn" data-atab="vpn">🔒 <span data-i18n="tab_vpn">VPN</span></button>
+    <button type="button" class="admin-tab-btn" data-atab="monitoring">📊 <span data-i18n="tab_monitoring">Monitoring</span></button>
     <div style="margin-left:auto">
       <button type="button" class="cmd-btn admin-refresh-btn" title="Refresh">🔄</button>
     </div>
@@ -1728,7 +1729,11 @@ const I18N = {
     wg_full: 'Tunnel complet (Tout le trafic Internet)',
     wg_regen: 'Régénérer clés',
     wg_active: 'Actif',
-    wg_disabled: 'Désactivé'
+    wg_disabled: 'Désactivé',
+    tab_monitoring: 'Monitoring',
+    mon_smb_h: 'Sessions SMB actives (smbstatus)',
+    mon_shares_h: 'Partages montés actuellement',
+    mon_no_sess: 'Aucune session SMB active.'
   },
   en: {
     desk_explorer: 'File Explorer',
@@ -1879,7 +1884,11 @@ const I18N = {
     wg_full: 'Full tunnel (All Internet traffic)',
     wg_regen: 'Regenerate keys',
     wg_active: 'Active',
-    wg_disabled: 'Disabled'
+    wg_disabled: 'Disabled',
+    tab_monitoring: 'Monitoring',
+    mon_smb_h: 'Active SMB Sessions (smbstatus)',
+    mon_shares_h: 'Currently Mounted Shares',
+    mon_no_sess: 'No active SMB sessions.'
   }
 };
 
@@ -3525,6 +3534,65 @@ function renderAdminHub(meta) {
           <colgroup><col style="width:18%"><col style="width:16%"><col style="width:30%"><col style="width:36%"></colgroup>
           <thead><tr><th>${escHtml(t('th_account'))}</th><th>IP VPN</th><th>Status / Traffic</th><th>${escHtml(t('th_mgmt'))}</th></tr></thead>
           <tbody>${peerRows}</tbody>
+        </table>
+      </div>`;
+  } else if (tab === 'monitoring') {
+    const mon = d.monitoring || {};
+    const cpuPct = parseFloat(mon.cpu_pct || 0);
+    const ramPct = parseFloat(mon.ram_pct || 0);
+    const swapPct = parseFloat(mon.swap_pct || 0);
+    const sessRows = (mon.sessions || []).map(s => `<tr>
+      <td><code>${escHtml(s.pid)}</code></td>
+      <td><strong>${escHtml(s.user)}</strong> <small style="color:var(--win-muted)">(${escHtml(s.group)})</small></td>
+      <td>${escHtml(s.machine)}</td>
+      <td><span class="tag">${escHtml(s.protocol)}</span></td>
+    </tr>`).join('') || `<tr><td colspan="4" style="text-align:center;color:var(--win-muted)">${escHtml(t('mon_no_sess'))}</td></tr>`;
+
+    const shareRows = (mon.shares || []).map(sh => `<tr>
+      <td><strong>${escHtml(sh.service)}</strong></td>
+      <td><code>${escHtml(sh.pid)}</code></td>
+      <td>${escHtml(sh.machine)}</td>
+      <td><small style="color:var(--win-muted)">${escHtml(sh.connected)}</small></td>
+    </tr>`).join('') || `<tr><td colspan="4" style="text-align:center;color:var(--win-muted)">${escHtml(t('mon_no_sess'))}</td></tr>`;
+
+    box.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi">
+          <span>CPU (${escHtml(mon.cores || 1)} vCPU)</span>
+          <strong>${cpuPct}%</strong>
+          <small style="color:var(--win-muted)">Load: ${escHtml(mon.load || '—')}</small>
+          <div class="bar ${cpuPct>=90?'crit':(cpuPct>=75?'warn':'')}"><div style="width:${Math.min(100, cpuPct)}%"></div></div>
+        </div>
+        <div class="kpi">
+          <span>RAM</span>
+          <strong>${escHtml(mon.ram_used_gb ?? 0)} / ${escHtml(mon.ram_total_gb ?? 0)} GB (${ramPct}%)</strong>
+          <div class="bar ${ramPct>=90?'crit':(ramPct>=80?'warn':'')}"><div style="width:${Math.min(100, ramPct)}%"></div></div>
+        </div>
+        <div class="kpi">
+          <span>Swap</span>
+          <strong>${escHtml(mon.swap_used_gb ?? 0)} / ${escHtml(mon.swap_total_gb ?? 0)} GB (${swapPct}%)</strong>
+          <div class="bar ${swapPct>=80?'warn':''}"><div style="width:${Math.min(100, swapPct)}%"></div></div>
+        </div>
+        <div class="kpi">
+          <span>Uptime</span>
+          <strong>${escHtml(mon.uptime || '—')}</strong>
+          <small style="color:var(--win-muted)">SMB: ${(mon.sessions || []).length} session(s)</small>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>📡 ${escHtml(t('mon_smb_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:14%"><col style="width:28%"><col style="width:36%"><col style="width:22%"></colgroup>
+          <thead><tr><th>PID</th><th>${escHtml(t('th_account'))}</th><th>Machine / IP</th><th>Protocole</th></tr></thead>
+          <tbody>${sessRows}</tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>📂 ${escHtml(t('mon_shares_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:24%"><col style="width:14%"><col style="width:30%"><col style="width:32%"></colgroup>
+          <thead><tr><th>${escHtml(t('btn_share'))}</th><th>PID</th><th>Machine / IP</th><th>Date</th></tr></thead>
+          <tbody>${shareRows}</tbody>
         </table>
       </div>`;
   }

@@ -1391,6 +1391,116 @@ def api_set_data_dir(conn, new_raw_dir, move_flag):
     finally:
         run(["systemctl", "start", "smbd", "nmbd"])
 
+def get_system_monitoring():
+    import time
+    def read_cpu():
+        with open("/proc/stat") as f:
+            vals = [int(x) for x in f.readline().split()[1:8]]
+        idle = vals[3] + vals[4]
+        return idle, sum(vals)
+
+    cpu_pct = 0.0
+    try:
+        i1, t1 = read_cpu()
+        time.sleep(0.15)
+        i2, t2 = read_cpu()
+        dt = t2 - t1
+        cpu_pct = round((1.0 - (i2 - i1) / dt) * 100.0, 1) if dt > 0 else 0.0
+    except Exception:
+        pass
+
+    cores = os.cpu_count() or 1
+    try:
+        l1, l5, l15 = os.getloadavg()
+        load_str = f"{l1:.2f} / {l5:.2f} / {l15:.2f}"
+    except Exception:
+        load_str = "0.00 / 0.00 / 0.00"
+
+    mem = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                mem[k.strip()] = int(v.strip().split()[0])
+    except Exception:
+        pass
+    mem_tot = mem.get("MemTotal", 0)
+    mem_avail = mem.get("MemAvailable", mem.get("MemFree", 0))
+    mem_used = max(0, mem_tot - mem_avail)
+    mem_pct = round((mem_used / mem_tot) * 100, 1) if mem_tot > 0 else 0.0
+
+    swap_tot = mem.get("SwapTotal", 0)
+    swap_free = mem.get("SwapFree", 0)
+    swap_used = max(0, swap_tot - swap_free)
+    swap_pct = round((swap_used / swap_tot) * 100, 1) if swap_tot > 0 else 0.0
+
+    uptime_str = "—"
+    try:
+        with open("/proc/uptime") as f:
+            secs = int(float(f.read().split()[0]))
+        d, rem = divmod(secs, 86400)
+        h, rem = divmod(rem, 3600)
+        m, _ = divmod(rem, 60)
+        uptime_str = f"{d}j {h}h {m}m" if d > 0 else f"{h}h {m}m"
+    except Exception:
+        pass
+
+    sessions = []
+    res_b = run(["smbstatus", "-b"])
+    if res_b.returncode == 0:
+        in_table = False
+        for line in res_b.stdout.splitlines():
+            s = line.strip()
+            if s.startswith("---"):
+                in_table = True
+                continue
+            if not in_table or not s:
+                continue
+            parts = s.split()
+            if len(parts) >= 5 and parts[0].isdigit():
+                sessions.append({
+                    "pid": parts[0],
+                    "user": parts[1],
+                    "group": parts[2],
+                    "machine": parts[3],
+                    "protocol": parts[4]
+                })
+
+    shares = []
+    res_s = run(["smbstatus", "-S"])
+    if res_s.returncode == 0:
+        in_table = False
+        for line in res_s.stdout.splitlines():
+            s = line.strip()
+            if s.startswith("---"):
+                in_table = True
+                continue
+            if not in_table or not s:
+                continue
+            parts = s.split()
+            if len(parts) >= 4 and parts[1].isdigit():
+                shares.append({
+                    "service": parts[0],
+                    "pid": parts[1],
+                    "machine": parts[2],
+                    "connected": " ".join(parts[3:8])
+                })
+
+    return {
+        "cpu_pct": cpu_pct,
+        "cores": cores,
+        "load": load_str,
+        "ram_used_gb": round(mem_used / 1048576, 2),
+        "ram_total_gb": round(mem_tot / 1048576, 2),
+        "ram_pct": mem_pct,
+        "swap_used_gb": round(swap_used / 1048576, 2),
+        "swap_total_gb": round(swap_tot / 1048576, 2),
+        "swap_pct": swap_pct,
+        "uptime": uptime_str,
+        "sessions": sessions,
+        "shares": shares
+    }
+
 def api_status(conn):
     sync_system_to_db(conn)
     st = get_settings(conn)
@@ -1518,7 +1628,8 @@ def api_status(conn):
         "users": users,
         "groups": groups,
         "backups": backups,
-        "logs": db_logs
+        "logs": db_logs,
+        "monitoring": get_system_monitoring()
     }
 
 def main():
