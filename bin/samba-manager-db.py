@@ -1361,6 +1361,22 @@ def api_epub_read(conn, username, share_key, rel_path):
     _, base_real, target_path = resolve_safe_path(conn, username, share_key, rel_path)
     return read_epub_file(target_path, base_real)
 
+def api_epub_convert(conn, username, share_key, rel_dir, base_name, out_fmt, payload_json):
+    from epub_helper import convert_epub_format
+    share_key = normalize_share_key(share_key)
+    info, base_real, target_dir = resolve_safe_path(conn, username, share_key, rel_dir or "")
+    if not os.path.isdir(target_dir):
+        target_dir = os.path.dirname(target_dir)
+    res = convert_epub_format(username, target_dir, base_name, out_fmt, payload_json, base_real)
+    log_audit(conn, "EPUB_CONVERT", f"{info['label']}/{res['rel']}", f"By {username} -> {out_fmt}")
+    return res
+
+def api_epub_import(conn, username, staged_path, orig_filename):
+    from epub_helper import import_file_as_epub
+    res = import_file_as_epub(staged_path, orig_filename)
+    log_audit(conn, "EPUB_IMPORT", orig_filename, f"By {username}")
+    return res
+
 def api_epub_save(conn, username, share_key, rel_path, payload_json):
     from epub_helper import save_epub_file
     share_key = normalize_share_key(share_key)
@@ -1797,6 +1813,10 @@ def main(custom_argv=None, shared_conn=None):
         print(json.dumps(api_epub_read(conn, argv[2], argv[3], argv[4])))
     elif cmd == "--api-epub-save":
         print(json.dumps(api_epub_save(conn, argv[2], argv[3], argv[4], argv[5])))
+    elif cmd == "--api-epub-convert":
+        print(json.dumps(api_epub_convert(conn, argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])))
+    elif cmd == "--api-epub-import":
+        print(json.dumps(api_epub_import(conn, argv[2], argv[3], argv[4])))
     elif cmd == "--api-wg-user-config":
         print(json.dumps(api_wg_user_config(conn, argv[2])))
     elif cmd == "--api-wg-regen":

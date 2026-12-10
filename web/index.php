@@ -384,6 +384,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with($_POST['action'] ??
         $decoded = $rc === 0 ? (json_decode($out, true) ?: []) : [];
         echo json_encode($rc === 0 ? array_merge(['ok' => true], $decoded) : ['ok' => false, 'error' => $out]);
         exit;
+    } elseif ($act === 'ajax_epub_convert') {
+        [$rc, $out] = call_mgr([
+            '--api-epub-convert', $cur_user,
+            $_POST['share'] ?? 'home',
+            $_POST['rel_dir'] ?? '',
+            $_POST['base_name'] ?? 'book',
+            $_POST['out_fmt'] ?? 'docx',
+            $_POST['payload'] ?? '{}'
+        ]);
+        $decoded = $rc === 0 ? (json_decode($out, true) ?: []) : [];
+        echo json_encode($rc === 0 ? array_merge(['ok' => true], $decoded) : ['ok' => false, 'error' => $out]);
+        exit;
+    } elseif ($act === 'ajax_epub_import') {
+        if (empty($_FILES['file']) || $_FILES['file']['error'] !== UPLOAD_ERR_OK) {
+            echo json_encode(['ok' => false, 'error' => 'Upload error']);
+            exit;
+        }
+        if (!is_dir(TMP_UPLOAD_DIR)) { @mkdir(TMP_UPLOAD_DIR, 0775, true); }
+        $staged = TMP_UPLOAD_DIR . '/imp_' . bin2hex(random_bytes(10));
+        if (!move_uploaded_file($_FILES['file']['tmp_name'], $staged) && !@copy($_FILES['file']['tmp_name'], $staged)) {
+            echo json_encode(['ok' => false, 'error' => 'Cannot write temp file']);
+            exit;
+        }
+        @chmod($staged, 0644);
+        [$rc, $out] = call_mgr(['--api-epub-import', $cur_user, $staged, $_FILES['file']['name'] ?? 'import.bin']);
+        $decoded = $rc === 0 ? (json_decode($out, true) ?: []) : [];
+        echo json_encode($rc === 0 ? array_merge(['ok' => true], $decoded) : ['ok' => false, 'error' => $out]);
+        exit;
     } elseif ($act === 'ajax_wg_my_config') {
         [$rc, $out] = call_mgr(['--api-wg-user-config', $cur_user]);
         if ($rc !== 0) {
@@ -4952,6 +4980,6 @@ openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) 
 const initFlash = document.getElementById('desktop-flash');
 if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
-<script src="/notepad-pro.js?v=3.3.0"></script>
+<script src="/notepad-pro.js?v=3.3.1"></script>
 </body>
 </html>

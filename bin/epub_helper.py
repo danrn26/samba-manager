@@ -253,3 +253,87 @@ def save_epub_file(username, target_path, base_real, payload_json):
 
     norm_rel = os.path.relpath(target_path, base_real).replace(os.sep, "/")
     return {"ok": True, "rel": norm_rel, "name": os.path.basename(target_path)}
+
+def convert_epub_format(username, target_dir, base_name, out_fmt, payload_json, base_real):
+    import shutil, subprocess, tempfile
+    ebook_bin = shutil.which("ebook-convert")
+    if not ebook_bin:
+        raise RuntimeError("Calibre (ebook-convert) is not installed on the server. Run: apt install -y calibre")
+
+    fmt = re.sub(r"[^a-z0-9]", "", (out_fmt or "").lower())
+    if fmt not in ("docx", "mobi", "azw3", "rtf", "odt", "pdf"):
+        raise RuntimeError(f"Unsupported export format: {fmt}")
+
+    clean_base = re.sub(r"\.epub$", "", os.path.basename(base_name or "book"), flags=re.I)
+    clean_base = re.sub(r"[^a-zA-Z0-9._ -]", "_", clean_base).strip() or "book"
+    os.makedirs(target_dir, exist_ok=True)
+
+    # Anti-écrasement : trouve un nom libre
+    out_name = f"{clean_base}.{fmt}"
+    out_path = os.path.join(target_dir, out_name)
+    idx = 1
+    while os.path.exists(out_path):
+        out_name = f"{clean_base} ({idx}).{fmt}"
+        out_path = os.path.join(target_dir, out_name)
+        idx += 1
+
+    with tempfile.TemporaryDirectory(prefix="epub_conv_") as tmpd:
+        tmp_epub = os.path.join(tmpd, "source.epub")
+        save_epub_file(username, tmp_epub, tmpd, payload_json)
+        tmp_out = os.path.join(tmpd, f"output.{fmt}")
+        proc = subprocess.run(
+            [ebook_bin, tmp_epub, tmp_out],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240
+        )
+        if proc.returncode != 0 or not os.path.isfile(tmp_out):
+            err = (proc.stderr or proc.stdout or "Conversion failed").strip()[-350:]
+            raise RuntimeError(f"ebook-convert error: {err}")
+        shutil.copy2(tmp_out, out_path)
+
+    try:
+        pw = pwd.getpwnam(username)
+        os.chown(out_path, pw.pw_uid, pw.pw_gid)
+        os.chmod(out_path, 0o664)
+    except Exception:
+        pass
+
+    norm_rel = os.path.relpath(out_path, base_real).replace(os.sep, "/")
+    return {"ok": True, "rel": norm_rel, "name": out_name, "format": fmt}
+
+def import_file_as_epub(staged_path, orig_filename):
+    import shutil, subprocess, tempfile
+    try:
+        if not os.path.isfile(staged_path):
+            raise RuntimeError("Uploaded file not found.")
+        ext = os.path.splitext(orig_filename or "")[1].lower()
+        if ext == ".epub":
+            return read_epub_file(staged_path, os.path.dirname(staged_path))
+
+        ebook_bin = shutil.which("ebook-convert")
+        if not ebook_bin:
+            raise RuntimeError("Calibre (ebook-convert) is not installed on the server. Run: apt install -y calibre")
+
+        with tempfile.TemporaryDirectory(prefix="epub_imp_") as tmpd:
+            safe_in = os.path.join(tmpd, "input" + (ext or ".bin"))
+            shutil.copy2(staged_path, safe_in)
+            out_epub = os.path.join(tmpd, "converted.epub")
+            proc = subprocess.run(
+                [ebook_bin, safe_in, out_epub],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240
+            )
+            if proc.returncode != 0 or not os.path.isfile(out_epub):
+                err = (proc.stderr or proc.stdout or "Import conversion failed").strip()[-350:]
+                raise RuntimeError(f"ebook-convert error: {err}")
+            res = read_epub_file(out_epub, tmpd)
+            base_title = os.path.splitext(os.path.basename(orig_filename or "imported"))[0]
+            if not res.get("metadata", {}).get("title") or res["metadata"]["title"] == "converted":
+                res["metadata"]["title"] = base_title
+            res["name"] = base_title + ".epub"
+            res["rel"] = base_title + ".epub"
+            return res
+    finally:
+        if staged_path and os.path.exists(staged_path):
+            try:
+                os.unlink(staged_path)
+            except Exception:
+                pass

@@ -696,10 +696,82 @@ ${bodySec}
           <button type="button" class="btn-win sec np-exp-btn" data-fmt="md" style="width:100%">📝 ${npT('Export Markdown (.md)', 'Exporter en Markdown (.md)')}</button>
           <button type="button" class="btn-win sec np-exp-btn" data-fmt="txt" style="width:100%">📄 ${npT('Export Plain Text (.txt)', 'Exporter en Texte brut (.txt)')}</button>
           <hr style="border:none;border-top:1px solid var(--win-border);margin:4px 0">
+          <hr style="border:none;border-top:1px solid var(--win-border);margin:4px 0">
+          <div style="font-weight:700;font-size:.82rem">⚙️ ${npT('Server Conversion (Calibre)', 'Conversion Serveur (Calibre)')}</div>
+          <div style="display:flex;gap:4px">
+            <button type="button" class="btn-win np-srv-conv" data-fmt="docx" style="flex:1;font-size:.75rem">📘 DOCX</button>
+            <button type="button" class="btn-win np-srv-conv" data-fmt="mobi" style="flex:1;font-size:.75rem">📱 MOBI</button>
+            <button type="button" class="btn-win np-srv-conv" data-fmt="azw3" style="flex:1;font-size:.75rem">📖 AZW3</button>
+          </div>
+          <button type="button" class="btn-win sec np-srv-imp" style="width:100%;font-size:.76rem">📥 ${npT('Import DOCX / MOBI / PDF / ODT → EPUB', 'Importer DOCX / MOBI / PDF / ODT → EPUB')}</button>
+          <input type="file" class="np-srv-imp-inp" accept=".docx,.odt,.mobi,.azw3,.rtf,.fb2,.pdf,.epub" style="display:none">
+          <hr style="border:none;border-top:1px solid var(--win-border);margin:4px 0">
           <button type="button" class="btn-win sec np-exp-prev" style="width:100%">👁️ ${npT('Open E-Reader Preview', 'Ouvrir l\'aperçu Liseuse')}</button>
         `;
         epubSideBody.querySelectorAll('.np-exp-btn').forEach(b => b.onclick = () => exportBookAs(b.dataset.fmt));
         epubSideBody.querySelector('.np-exp-prev').onclick = openEreaderPreview;
+
+        epubSideBody.querySelectorAll('.np-srv-conv').forEach(b => b.onclick = async () => {
+          syncChapterFromEditor();
+          const fmt = b.dataset.fmt;
+          const origTxt = b.textContent;
+          b.disabled = true; b.textContent = '⏳...';
+          const curRel = pathInp.value.trim() || state.rel || 'book.epub';
+          const slash = curRel.lastIndexOf('/');
+          const relDir = slash >= 0 ? curRel.slice(0, slash) : '';
+          const baseName = slash >= 0 ? curRel.slice(slash + 1) : curRel;
+          const res = await postExplorerAction({
+            action: 'ajax_epub_convert',
+            share: state.share || 'home',
+            rel_dir: relDir,
+            base_name: baseName,
+            out_fmt: fmt,
+            payload: JSON.stringify(state.book)
+          });
+          b.disabled = false; b.textContent = origTxt;
+          if (!res.ok) { showAjaxError(res.error || 'Conversion error'); return; }
+          showToast(npT(`Converted & saved: ${res.name}`, `Converti & enregistré : ${res.name}`), 'ok');
+          if (typeof reloadAllExplorerWindows === 'function') reloadAllExplorerWindows();
+          window.location.href = `/?share=${encodeURIComponent(state.share || 'home')}&download_file=${encodeURIComponent(res.rel)}`;
+        });
+
+        const srvImpInp = epubSideBody.querySelector('.np-srv-imp-inp');
+        const srvImpBtn = epubSideBody.querySelector('.np-srv-imp');
+        srvImpBtn.onclick = () => srvImpInp.click();
+        srvImpInp.onchange = async (e) => {
+          const f = e.target.files[0];
+          if (!f) return;
+          const origTxt = srvImpBtn.textContent;
+          srvImpBtn.disabled = true;
+          srvImpBtn.textContent = '⏳ ' + npT('Converting to EPUB...', 'Conversion en EPUB...');
+          const fd = new FormData();
+          fd.append('csrf', CSRF_TOKEN);
+          fd.append('action', 'ajax_epub_import');
+          fd.append('file', f);
+          try {
+            const r = await fetch('/', { method: 'POST', body: fd });
+            const res = await r.json();
+            if (!res.ok) { showAjaxError(res.error || 'Import error'); }
+            else {
+              state.book.metadata = res.metadata || state.book.metadata;
+              state.book.chapters = (res.chapters && res.chapters.length) ? res.chapters : state.book.chapters;
+              state.book.css = res.css || state.book.css;
+              state.book.cover_b64 = res.cover_b64 || '';
+              state.isBoundToFile = false;
+              state.dirty = true;
+              pathInp.value = res.name || (f.name.replace(/\.[^.]+$/, '') + '.epub');
+              state.epubTab = 'chapters';
+              loadChapterToEditor(0);
+              showToast(npT(`Imported "${f.name}" as EPUB!`, `« ${f.name} » importé en EPUB !`), 'ok');
+            }
+          } catch (err) {
+            showAjaxError('Network error during import');
+          } finally {
+            srvImpBtn.disabled = false;
+            srvImpBtn.textContent = origTxt;
+            srvImpInp.value = '';
+          }
+        };
       }
     }
 
