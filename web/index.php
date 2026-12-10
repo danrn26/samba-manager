@@ -227,8 +227,20 @@ if (isset($_GET['download_file'])) {
         register_shutdown_function(function() use ($meta) {
             if (is_file($meta['path'])) @unlink($meta['path']);
         });
-        header('Content-Type: application/octet-stream');
-        header('Content-Disposition: attachment; filename="' . str_replace(['"', "\r", "\n"], '', $meta['name']) . '"');
+        $inline = !empty($_GET['inline']);
+        $mime = 'application/octet-stream';
+        if ($inline) {
+            $ext = strtolower(pathinfo($meta['name'], PATHINFO_EXTENSION));
+            $mimeMap = [
+                'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
+                'gif' => 'image/gif', 'webp' => 'image/webp', 'svg' => 'image/svg+xml',
+                'bmp' => 'image/bmp', 'pdf' => 'application/pdf'
+            ];
+            $mime = $mimeMap[$ext] ?? 'application/octet-stream';
+        }
+        $disp = $inline ? 'inline' : 'attachment';
+        header('Content-Type: ' . $mime);
+        header('Content-Disposition: ' . $disp . '; filename="' . str_replace(['"', "\r", "\n"], '', $meta['name']) . '"');
         header('Content-Length: ' . (int)$meta['size']);
         readfile($meta['path']);
         exit;
@@ -2217,6 +2229,8 @@ function renderDesktopShortcuts() {
         openExplorerWindow(sc.share, sc.rel, sc.name);
       } else if (isTxtFile(sc.name)) {
         openNotepadWithFile(sc.share, sc.rel, sc.name);
+      } else if (isPreviewable(sc.name)) {
+        openViewerWindow(sc.share, sc.rel, sc.name);
       } else {
         window.location.href = `/?share=${encodeURIComponent(sc.share)}&download_file=${encodeURIComponent(sc.rel)}`;
       }
@@ -2405,6 +2419,66 @@ function openSettingsWindow() {
 
 function isTxtFile(name) {
   return /\.txt$/i.test(String(name || ''));
+}
+const IMG_EXTS = new Set(['jpg','jpeg','png','gif','webp','svg','bmp']);
+function isPreviewable(name) {
+  const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+  return ext === 'pdf' || IMG_EXTS.has(ext);
+}
+function openViewerWindow(share, rel, name) {
+  const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+  const isPdf = ext === 'pdf';
+  const urlInline = `/?share=${encodeURIComponent(share)}&download_file=${encodeURIComponent(rel)}&inline=1`;
+  const urlDl = `/?share=${encodeURIComponent(share)}&download_file=${encodeURIComponent(rel)}`;
+
+  const meta = createOSWindow({
+    title: name,
+    icon: isPdf ? '📕' : '🖼️',
+    width: 920,
+    height: 650,
+    type: 'viewer',
+    singletonKey: 'view_' + share + '::' + rel
+  });
+  if (meta.bodyEl.hasChildNodes()) return meta;
+
+  let zoom = 100;
+  meta.bodyEl.innerHTML = `
+    <div class="np-toolbar">
+      <div class="win-cmd-group">
+        <strong style="font-size:.84rem;padding:0 6px">${escHtml(name)}</strong>
+      </div>
+      <div class="win-cmd-group">
+        ${isPdf ? '' : `
+          <button type="button" class="cmd-btn vw-zout">➖</button>
+          <span class="vw-zlbl" style="font-size:.8rem;min-width:44px;text-align:center">100%</span>
+          <button type="button" class="cmd-btn vw-zin">➕</button>
+          <button type="button" class="cmd-btn vw-zfit">1:1</button>
+          <div class="cmd-sep"></div>
+        `}
+        <a class="cmd-btn" href="${urlInline}" target="_blank" rel="noopener">↗️</a>
+        <a class="cmd-btn primary" href="${urlDl}">⬇️</a>
+      </div>
+    </div>
+    <div class="vw-stage" style="flex:1;min-height:0;overflow:auto;background:#111;display:flex;align-items:center;justify-content:center">
+      ${isPdf
+        ? `<iframe src="${urlInline}" style="width:100%;height:100%;border:none;background:#fff"></iframe>`
+        : `<img class="vw-img" src="${urlInline}" alt="${escHtml(name)}" style="max-width:100%;max-height:100%;object-fit:contain;transition:transform .12s">`
+      }
+    </div>
+  `;
+
+  if (!isPdf) {
+    const img = meta.bodyEl.querySelector('.vw-img');
+    const lbl = meta.bodyEl.querySelector('.vw-zlbl');
+    const applyZoom = () => {
+      lbl.textContent = zoom + '%';
+      img.style.transform = `scale(${zoom / 100})`;
+    };
+    meta.bodyEl.querySelector('.vw-zin').onclick = () => { zoom = Math.min(400, zoom + 25); applyZoom(); };
+    meta.bodyEl.querySelector('.vw-zout').onclick = () => { zoom = Math.max(25, zoom - 25); applyZoom(); };
+    meta.bodyEl.querySelector('.vw-zfit').onclick = () => { zoom = 100; applyZoom(); };
+  }
+  return meta;
 }
 function isTextEditable(name) {
   const ext = (String(name || '').split('.').pop() || '').toLowerCase();
@@ -4096,6 +4170,7 @@ function bindItemRowEvents(meta, el, ent, idx) {
   const openAction = () => {
     if (ent.is_dir) navigateExplorerWindowTab(meta, st.activeTabId, curShare, ent.rel);
     else if (isTxtFile(ent.name)) openNotepadWithFile(curShare, ent.rel, ent.name);
+    else if (isPreviewable(ent.name)) openViewerWindow(curShare, ent.rel, ent.name);
     else window.location.href = `/?share=${encodeURIComponent(curShare)}&download_file=${encodeURIComponent(ent.rel)}`;
   };
 
@@ -4441,6 +4516,7 @@ function triggerOpenSelected() {
   hideContextMenus();
   if (item.is_dir) navigateExplorerWindowTab(meta, meta.explorerState.activeTabId, curShare, item.rel);
   else if (isTxtFile(item.name)) openNotepadWithFile(curShare, item.rel, item.name);
+  else if (isPreviewable(item.name)) openViewerWindow(curShare, item.rel, item.name);
   else window.location.href = `/?share=${encodeURIComponent(curShare)}&download_file=${encodeURIComponent(item.rel)}`;
 }
 function triggerOpenNewTabSelected() {
