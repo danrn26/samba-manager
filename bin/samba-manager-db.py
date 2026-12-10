@@ -3,6 +3,100 @@ import os, sys, json, base64, shutil, tarfile, tempfile, subprocess, datetime, r
 import pymysql
 
 APP_DIR = "/opt/samba-manager"
+VERSION_FILE = f"{APP_DIR}/VERSION"
+GITHUB_RAW_VERSION_URL = "https://raw.githubusercontent.com/danrn26/samba-manager/main/VERSION"
+
+def get_local_version():
+    try:
+        if os.path.isfile(VERSION_FILE):
+            return open(VERSION_FILE, encoding="utf-8").read().strip() or "3.0.0"
+    except Exception:
+        pass
+    return "3.0.0"
+
+def parse_ver_tuple(v):
+    nums = re.findall(r"\d+", str(v or "0"))
+    return tuple(int(x) for x in nums) if nums else (0,)
+
+def find_git_repo(conn):
+    st = get_settings(conn)
+    cands = []
+    if st.get("git_repo_dir"):
+        cands.append(st["git_repo_dir"].strip())
+    cands.extend(["/root/samba-manager", "/home/dan/samba-manager", "/opt/samba-manager/repo"])
+    for p in cands:
+        if p and os.path.isdir(os.path.join(p, ".git")):
+            return p
+    return ""
+
+def api_check_update(conn):
+    cur_v = get_local_version()
+    repo = find_git_repo(conn)
+    rem_v = ""
+    err = ""
+    if repo:
+        f_res = run(["git", "-c", "safe.directory=*", "-C", repo, "fetch", "origin", "main", "--quiet"])
+        if f_res.returncode == 0:
+            s_res = run(["git", "-c", "safe.directory=*", "-C", repo, "show", "origin/main:VERSION"])
+            if s_res.returncode == 0:
+                rem_v = s_res.stdout.strip()
+        else:
+            err = (f_res.stderr or f_res.stdout or "git fetch error").strip()
+    if not rem_v:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(GITHUB_RAW_VERSION_URL, timeout=6) as resp:
+                rem_v = resp.read().decode("utf-8").strip()
+                err = ""
+        except Exception as e:
+            if not err:
+                err = str(e)
+    upd = bool(rem_v and parse_ver_tuple(rem_v) > parse_ver_tuple(cur_v))
+    return {
+        "current_version": cur_v,
+        "remote_version": rem_v,
+        "update_available": upd,
+        "repo_dir": repo,
+        "error": err if not rem_v else ""
+    }
+
+def api_do_update(conn):
+    repo = find_git_repo(conn)
+    if not repo:
+        raise RuntimeError("Dépôt Git local introuvable (/root/samba-manager ou /home/dan/samba-manager).")
+    p_res = run(["git", "-c", "safe.directory=*", "-C", repo, "pull", "origin", "main"])
+    if p_res.returncode != 0:
+        raise RuntimeError(f"Erreur git pull : {(p_res.stderr or p_res.stdout).strip()}")
+
+    src_ver = os.path.join(repo, "VERSION")
+    if os.path.isfile(src_ver):
+        shutil.copy2(src_ver, VERSION_FILE)
+    src_bin = os.path.join(repo, "bin")
+    if os.path.isdir(src_bin):
+        for fn in os.listdir(src_bin):
+            s = os.path.join(src_bin, fn)
+            if os.path.isfile(s):
+                shutil.copy2(s, os.path.join(BIN_DIR, fn))
+    src_web = os.path.join(repo, "web")
+    if os.path.isdir(src_web):
+        shutil.copytree(src_web, f"{APP_DIR}/web", dirs_exist_ok=True)
+
+    run(["chown", "-R", "www-data:www-data", f"{APP_DIR}/web"])
+    for pyf in ("samba-manager-db.py", "samba-manager-socketd.py"):
+        fp = os.path.join(BIN_DIR, pyf)
+        if os.path.isfile(fp):
+            os.chmod(fp, 0o750)
+    dfree = os.path.join(BIN_DIR, "smb-dfree.sh")
+    if os.path.isfile(dfree):
+        os.chmod(dfree, 0o755)
+
+    new_v = get_local_version()
+    log_audit(conn, "UPDATE", f"v{new_v}", f"Updated from {repo}")
+    subprocess.Popen(
+        ["/bin/bash", "-c", "sleep 1.5 && systemctl restart samba-manager-api.service"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+    )
+    return {"new_version": new_v}
 BIN_DIR = f"{APP_DIR}/bin"
 CFG_FILE = f"{APP_DIR}/config/mariadb.cnf"
 UPLOAD_TMP_DIR = f"{APP_DIR}/tmp"
@@ -1585,6 +1679,7 @@ def api_status(conn):
     wg_subnet = st.get("wg_subnet", DEFAULT_WG_SUBNET)
 
     return {
+        "version": get_local_version(),
         "hostname": run(["hostname"]).stdout.strip(),
         "ip": (run(["hostname", "-I"]).stdout.split() or [""])[0],
         "default_lang": st.get("default_lang", DEFAULT_UI_LANG),
@@ -1712,6 +1807,10 @@ def main(custom_argv=None, shared_conn=None):
         sync_wg_config(conn)
         log_audit(conn, "WG_CONFIG", f"{ep}:{port}", f"AllowedIPs={allowed}")
         print("OK")
+    elif cmd == "--api-check-update":
+        print(json.dumps(api_check_update(conn)))
+    elif cmd == "--api-do-update":
+        print(json.dumps(api_do_update(conn)))
     elif cmd == "--api-status":
         print(json.dumps(api_status(conn)))
     elif cmd == "--api-add-user":

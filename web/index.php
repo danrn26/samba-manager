@@ -7,6 +7,7 @@ const APP_BASE = '/opt/samba-manager';
 const CFG_FILE = APP_BASE . '/config/mariadb.cnf';
 const TMP_UPLOAD_DIR = APP_BASE . '/tmp';
 const DEFAULT_UI_LANG = '__DEFAULT_LANG_PLACEHOLDER__';
+$app_version = is_file(APP_BASE . '/VERSION') ? trim(file_get_contents(APP_BASE . '/VERSION')) : '3.0.0';
 
 function call_mgr(array $args): array {
     $sock = @stream_socket_client('unix:///run/samba-manager.sock', $errno, $errstr, 300);
@@ -446,6 +447,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with($_POST['action'] ??
                 $decoded['ok'] = true;
                 echo json_encode($decoded);
             }
+            exit;
+        } elseif ($sub === 'check_update') {
+            [$rc, $out] = call_mgr(['--api-check-update']);
+            if ($rc !== 0) {
+                echo json_encode(['ok' => false, 'error' => $out]);
+            } else {
+                $decoded = json_decode($out, true) ?: [];
+                $decoded['ok'] = true;
+                echo json_encode($decoded);
+            }
+            exit;
+        } elseif ($sub === 'do_update') {
+            [$rc, $out] = call_mgr(['--api-do-update']);
+            $decoded = json_decode($out, true) ?: [];
+            echo json_encode([
+                'ok' => $rc === 0,
+                'new_version' => $decoded['new_version'] ?? '',
+                'message' => $rc === 0 ? ('Mise à jour v' . ($decoded['new_version'] ?? '') . ' installée. Rechargement...') : $out,
+                'error' => $rc === 0 ? '' : $out
+            ]);
             exit;
         } elseif ($sub === 'set_admins') {
             [$rc, $msg] = call_mgr(['--api-set-admins', $_POST['admin_users'] ?? '']);
@@ -1142,7 +1163,7 @@ button.active-toggle { outline:2px solid var(--win-accent); }
   <div class="start-menu-header">
     <div>
       <strong>👤 <?= htmlspecialchars($cur_user) ?></strong><br>
-      <small style="color:var(--win-muted)">\\<?= htmlspecialchars($hostname) ?> (<?= htmlspecialchars($ip_addr) ?>)</small>
+      <small style="color:var(--win-muted)">\\<?= htmlspecialchars($hostname) ?> (<?= htmlspecialchars($ip_addr) ?>)</small><br><small style="color:var(--win-accent)">Samba Manager v<?= htmlspecialchars($app_version) ?></small>
     </div>
     <a class="btn-win danger" href="?logout=1" data-i18n="logout">Déconnexion</a>
   </div>
@@ -1466,9 +1487,15 @@ button.active-toggle { outline:2px solid var(--win-accent); }
     <button type="button" class="admin-tab-btn" data-atab="disk">💿 <span data-i18n="tab_disk">Disk</span></button>
     <button type="button" class="admin-tab-btn" data-atab="vpn">🔒 <span data-i18n="tab_vpn">VPN</span></button>
     <button type="button" class="admin-tab-btn" data-atab="monitoring">📊 <span data-i18n="tab_monitoring">Monitoring</span></button>
-    <div style="margin-left:auto">
+    <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+      <span class="tag admin-ver-badge" style="margin:0">v<?= htmlspecialchars($app_version) ?></span>
+      <button type="button" class="cmd-btn admin-chk-upd-btn" title="Vérifier les mises à jour">☁️ MAJ</button>
       <button type="button" class="cmd-btn admin-refresh-btn" title="Refresh">🔄</button>
     </div>
+  </div>
+  <div class="admin-update-bar" style="display:none;padding:8px 14px;background:rgba(22,163,74,0.18);border-bottom:1px solid var(--ok);align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;font-size:.84rem">
+    <span class="admin-update-msg"></span>
+    <button type="button" class="btn-win admin-do-upd-btn">⬆️ Installer la mise à jour</button>
   </div>
   <div class="admin-busy-bar">⏳ <span data-i18n="adm_busy">Traitement en cours...</span></div>
   <div class="admin-pad admin-tab-content"></div>
@@ -3095,11 +3122,70 @@ function openAdminWindow(initialTab = 'users') {
       };
     });
     meta.bodyEl.querySelector('.admin-refresh-btn').onclick = () => refreshAdminStatus(meta);
+    meta.bodyEl.querySelector('.admin-chk-upd-btn').onclick = () => checkAppUpdate(meta, false);
+    meta.bodyEl.querySelector('.admin-do-upd-btn').onclick = () => runAppUpdate(meta);
+    checkAppUpdate(meta, true);
   } else if (initialTab) {
     meta.adminActiveTab = initialTab;
   }
   applyTranslations(meta.el);
   renderAdminHub(meta);
+}
+
+async function checkAppUpdate(meta, silent = false) {
+  const bar = meta && meta.bodyEl.querySelector('.admin-update-bar');
+  const msgEl = meta && meta.bodyEl.querySelector('.admin-update-msg');
+  const verBadge = meta && meta.bodyEl.querySelector('.admin-ver-badge');
+  try {
+    const fd = new FormData();
+    fd.append('csrf', CSRF_TOKEN);
+    fd.append('action', 'ajax_admin');
+    fd.append('sub_action', 'check_update');
+    const r = await fetch('/', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!j.ok) {
+      if (!silent) showToast(j.error || 'Erreur vérification MAJ', 'err');
+      return;
+    }
+    if (verBadge && j.current_version) verBadge.textContent = 'v' + j.current_version;
+    if (j.update_available && bar && msgEl) {
+      msgEl.innerHTML = `🚀 <strong>Nouvelle version disponible : v${escHtml(j.remote_version)}</strong> (actuelle : v${escHtml(j.current_version)})`;
+      bar.style.display = 'flex';
+      if (!silent) showToast(`Mise à jour v${j.remote_version} disponible !`, 'ok');
+    } else {
+      if (bar) bar.style.display = 'none';
+      if (!silent) {
+        if (j.error) showToast('Vérification impossible : ' + j.error, 'err');
+        else showToast(`Application à jour (v${j.current_version})`, 'ok');
+      }
+    }
+  } catch (e) {
+    if (!silent) showToast('Erreur réseau lors de la vérification', 'err');
+  }
+}
+
+async function runAppUpdate(meta) {
+  if (!confirm('Installer la mise à jour maintenant ? L\'interface va se recharger.')) return;
+  const busy = meta && meta.bodyEl.querySelector('.admin-busy-bar');
+  if (busy) busy.style.display = 'block';
+  try {
+    const fd = new FormData();
+    fd.append('csrf', CSRF_TOKEN);
+    fd.append('action', 'ajax_admin');
+    fd.append('sub_action', 'do_update');
+    const r = await fetch('/', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (j.ok) {
+      showToast(j.message || 'Mise à jour installée !', 'ok');
+      setTimeout(() => window.location.reload(), 2500);
+    } else {
+      showToast(j.error || 'Erreur mise à jour', 'err');
+      if (busy) busy.style.display = 'none';
+    }
+  } catch (e) {
+    showToast('Redémarrage du service en cours...', 'ok');
+    setTimeout(() => window.location.reload(), 3000);
+  }
 }
 
 async function refreshAdminStatus(meta) {

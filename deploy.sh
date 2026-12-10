@@ -4,6 +4,7 @@ set -euo pipefail
 cd /home/dan/samba-manager
 
 echo "-> Déploiement vers /opt/samba-manager..."
+[[ -f VERSION ]] && sudo cp VERSION /opt/samba-manager/VERSION
 sudo cp -r bin/* /opt/samba-manager/bin/
 sudo cp -r web/* /opt/samba-manager/web/
 sudo chown -R www-data:www-data /opt/samba-manager/web
