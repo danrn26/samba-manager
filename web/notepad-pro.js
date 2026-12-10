@@ -8,6 +8,42 @@
     return /\.epub$/i.test(String(name || ''));
   };
 
+  const CSS_PRESETS = {
+    novel: 'body { font-family: Georgia, "Times New Roman", serif; line-height: 1.7; margin: 1.4em; text-align: justify; }\nh1, h2, h3 { font-family: Georgia, serif; text-align: center; margin: 1.4em 0 0.8em; page-break-after: avoid; }\np { text-indent: 1.4em; margin: 0.35em 0; }\nblockquote { margin: 1em 2em; font-style: italic; }',
+    modern: 'body { font-family: "Segoe UI", Arial, sans-serif; line-height: 1.65; margin: 1.2em; color: #1f2937; }\nh1, h2, h3 { font-weight: 700; color: #111827; margin: 1.2em 0 0.5em; }\np { margin: 0.7em 0; }\nblockquote { border-left: 3px solid #3b82f6; padding-left: 1em; color: #4b5563; }',
+    tech: 'body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; margin: 1.2em; }\nh1, h2, h3 { border-bottom: 1px solid #d1d5db; padding-bottom: 0.25em; }\ncode, pre { font-family: Consolas, monospace; background: #f3f4f6; padding: 2px 5px; border-radius: 4px; }\npre { padding: 10px; overflow-x: auto; }'
+  };
+
+  function htmlToMarkdown(html) {
+    let s = String(html || '');
+    s = s.replace(/<h1[^>]*>(.*?)<\/h1>/gis, '\n# $1\n\n');
+    s = s.replace(/<h2[^>]*>(.*?)<\/h2>/gis, '\n## $1\n\n');
+    s = s.replace(/<h3[^>]*>(.*?)<\/h3>/gis, '\n### $1\n\n');
+    s = s.replace(/<blockquote[^>]*>(.*?)<\/blockquote>/gis, '\n> $1\n\n');
+    s = s.replace(/<(strong|b)[^>]*>(.*?)<\/\1>/gis, '**$2**');
+    s = s.replace(/<(em|i)[^>]*>(.*?)<\/\1>/gis, '*$2*');
+    s = s.replace(/<li[^>]*>(.*?)<\/li>/gis, '- $1\n');
+    s = s.replace(/<hr[^>]*\/?>/gi, '\n---\n\n');
+    s = s.replace(/<br[^>]*\/?>/gi, '\n');
+    s = s.replace(/<\/p>/gi, '\n\n');
+    s = s.replace(/<[^>]+>/g, '');
+    const tmp = document.createElement('textarea');
+    tmp.innerHTML = s;
+    return tmp.value.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function downloadBlob(content, filename, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function buildNotepadPro(share = 'home', rel = '', name = '', forceEpub = false) {
     const isEpub = forceEpub || window.isEpubFile(name || rel);
     const isNew = !rel;
@@ -19,8 +55,8 @@
     const meta = createOSWindow({
       title: isNew ? (isEpub ? 'Notepad Pro — EPUB' : 'Notepad Pro') : ('Notepad Pro — ' + (name || rel)),
       icon: isEpub ? '📖' : '📝',
-      width: isEpub ? 1080 : 960,
-      height: 670,
+      width: isEpub ? 1120 : 960,
+      height: 680,
       type: 'notepad',
       singletonKey: winKey
     });
@@ -32,11 +68,13 @@
       name: name || (isEpub ? 'book.epub' : 'note.txt'),
       mode: isEpub ? 'rich' : 'text',
       epubMode: isEpub,
+      epubTab: 'chapters', // 'chapters' | 'meta' | 'css' | 'export'
       wrap: true,
       fontSize: 15,
       curCh: 0,
       dirty: false,
       isBoundToFile: !isNew,
+      speaking: false,
       book: {
         metadata: {
           title: npT('Untitled Book', 'Livre sans titre'),
@@ -50,7 +88,7 @@
           title: npT('Chapter 1', 'Chapitre 1'),
           html: `<h1>${npT('Chapter 1', 'Chapitre 1')}</h1><p></p>`
         }],
-        css: 'body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; }\nh1, h2, h3 { font-family: sans-serif; }\np { text-indent: 1.2em; margin: 0.4em 0; }',
+        css: CSS_PRESETS.novel,
         cover_b64: ''
       }
     };
@@ -61,7 +99,7 @@
         <div class="np-toolbar" style="flex-wrap:wrap;gap:5px;padding:6px 8px">
           <div class="win-cmd-group">
             <button type="button" class="cmd-btn np-new" title="${npT('New document', 'Nouveau document')}">📄</button>
-            <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="${npT('file.txt or book.epub', 'fichier.txt ou livre.epub')}" style="width:185px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
+            <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="${npT('file.txt or book.epub', 'fichier.txt ou livre.epub')}" style="width:180px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
             <button type="button" class="cmd-btn primary np-save" title="${npT('Save (Ctrl+S)', 'Enregistrer (Ctrl+S)')}">💾 ${npT('Save', 'Enregistrer')}</button>
             <button type="button" class="cmd-btn np-saveas" title="${npT('Save as...', 'Enregistrer sous...')}">📁 ${npT('Save as...', 'Sous...')}</button>
             <button type="button" class="cmd-btn np-dl" ${isNew ? 'style="display:none"' : ''} title="${npT('Download', 'Télécharger')}">⬇️</button>
@@ -78,8 +116,10 @@
             <button type="button" class="cmd-btn np-sort" title="${npT('Sort lines A-Z', 'Trier les lignes A-Z')}">⇅</button>
             <button type="button" class="cmd-btn np-dedup" title="${npT('Remove duplicate lines', 'Supprimer les doublons')}">≠</button>
             <button type="button" class="cmd-btn np-date" title="${npT('Insert Date/Time', 'Insérer Date/Heure')}">🕒</button>
+            <button type="button" class="cmd-btn np-speak" title="${npT('Read aloud (Text-to-Speech)', 'Lecture à voix haute')}">🔊</button>
           </div>
           <div class="win-cmd-group" style="margin-left:auto">
+            <button type="button" class="cmd-btn np-preview-btn" style="display:${state.epubMode ? 'inline-flex' : 'none'}" title="${npT('E-Reader Preview', 'Aperçu Liseuse')}">👁️ ${npT('Preview', 'Aperçu')}</button>
             <button type="button" class="cmd-btn np-mode-btn" title="${npT('Switch Text / Rich mode', 'Basculer mode Texte / Riche')}">${state.mode === 'rich' ? ('📝 ' + npT('Text', 'Texte')) : ('✨ ' + npT('Rich', 'Riche'))}</button>
             <button type="button" class="cmd-btn np-epub-btn" title="${npT('Toggle EPUB Book Mode', 'Activer/Désactiver le mode livre EPUB')}" style="${state.epubMode ? 'background:var(--win-accent);color:#000' : ''}">📖 EPUB</button>
           </div>
@@ -96,9 +136,10 @@
 
         <!-- Find & Replace Bar -->
         <div class="np-find-bar" style="display:none;padding:6px 10px;gap:6px;align-items:center;border-bottom:1px solid var(--win-border);background:var(--win-surface);flex-wrap:wrap">
-          <input type="text" class="np-find-in" placeholder="${npT('Find...', 'Rechercher...')}" style="padding:4px 8px;font-size:.8rem;width:180px">
-          <input type="text" class="np-repl-in" placeholder="${npT('Replace with...', 'Remplacer par...')}" style="padding:4px 8px;font-size:.8rem;width:180px">
+          <input type="text" class="np-find-in" placeholder="${npT('Find...', 'Rechercher...')}" style="padding:4px 8px;font-size:.8rem;width:170px">
+          <input type="text" class="np-repl-in" placeholder="${npT('Replace with...', 'Remplacer par...')}" style="padding:4px 8px;font-size:.8rem;width:170px">
           <label style="font-size:.76rem;display:flex;align-items:center;gap:4px" title="${npT('Match case', 'Respecter la casse')}"><input type="checkbox" class="np-find-case"> Aa</label>
+          <label class="np-find-allbook-lbl" style="font-size:.76rem;display:${state.epubMode ? 'flex' : 'none'};align-items:center;gap:4px"><input type="checkbox" class="np-find-allbook"> ${npT('Whole book', 'Tout le livre')}</label>
           <button type="button" class="cmd-btn np-find-next">${npT('Next', 'Suivant')}</button>
           <button type="button" class="cmd-btn np-repl-all">${npT('Replace all', 'Tout remplacer')}</button>
           <button type="button" class="cmd-btn np-find-close" style="margin-left:auto" title="${npT('Close', 'Fermer')}">✖</button>
@@ -152,7 +193,16 @@
 
         <!-- Main Editor Workspace -->
         <div style="display:flex;flex:1;min-height:0">
-          <div class="np-epub-side" style="display:${state.epubMode ? 'flex' : 'none'};width:250px;flex-shrink:0;border-right:1px solid var(--win-border);flex-direction:column;background:var(--win-surface);overflow-y:auto;padding:10px;gap:10px"></div>
+          <!-- EPUB Sidebar with Tabs -->
+          <div class="np-epub-side" style="display:${state.epubMode ? 'flex' : 'none'};width:280px;flex-shrink:0;border-right:1px solid var(--win-border);flex-direction:column;background:var(--win-surface)">
+            <div style="display:flex;border-bottom:1px solid var(--win-border)">
+              <button type="button" class="cmd-btn np-etab" data-et="chapters" style="flex:1;border-radius:0;font-size:.74rem;padding:6px 2px">📑 ${npT('Ch.', 'Ch.')}</button>
+              <button type="button" class="cmd-btn np-etab" data-et="meta" style="flex:1;border-radius:0;font-size:.74rem;padding:6px 2px">ℹ️ ${npT('Info', 'Infos')}</button>
+              <button type="button" class="cmd-btn np-etab" data-et="css" style="flex:1;border-radius:0;font-size:.74rem;padding:6px 2px">🎨 CSS</button>
+              <button type="button" class="cmd-btn np-etab" data-et="export" style="flex:1;border-radius:0;font-size:.74rem;padding:6px 2px">📤 ${npT('Conv.', 'Conv.')}</button>
+            </div>
+            <div class="np-epub-side-body" style="flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px"></div>
+          </div>
 
           <div style="flex:1;display:flex;flex-direction:column;min-width:0">
             <div class="np-ch-bar" style="display:${state.epubMode ? 'flex' : 'none'};padding:5px 10px;gap:8px;align-items:center;border-bottom:1px solid var(--win-border);background:var(--win-bg)">
@@ -165,7 +215,7 @@
         </div>
 
         <!-- Status Bar -->
-        <div style="padding:4px 12px;font-size:.76rem;color:var(--win-muted);border-top:1px solid var(--win-border);display:flex;justify-content:space-between;background:var(--win-surface)">
+        <div style="padding:4px 12px;font-size:.76rem;color:var(--win-muted);border-top:1px solid var(--win-border);display:flex;justify-content:space-between;gap:10px;background:var(--win-surface)">
           <span class="np-stats">0 ${npT('words', 'mots')}</span>
           <span class="np-autosave-lbl" style="color:var(--ok)"></span>
           <span class="np-status-lbl">${state.epubMode ? 'EPUB 3' : 'UTF-8'}</span>
@@ -181,6 +231,7 @@
     const draftBar = meta.bodyEl.querySelector('.np-draft-bar');
     const draftMsg = meta.bodyEl.querySelector('.np-draft-msg');
     const epubSide = meta.bodyEl.querySelector('.np-epub-side');
+    const epubSideBody = meta.bodyEl.querySelector('.np-epub-side-body');
     const chBar = meta.bodyEl.querySelector('.np-ch-bar');
     const chTitleInp = meta.bodyEl.querySelector('.np-ch-title');
     const statsEl = meta.bodyEl.querySelector('.np-stats');
@@ -188,7 +239,11 @@
     const statusLbl = meta.bodyEl.querySelector('.np-status-lbl');
     const modeBtn = meta.bodyEl.querySelector('.np-mode-btn');
     const epubBtn = meta.bodyEl.querySelector('.np-epub-btn');
+    const previewBtn = meta.bodyEl.querySelector('.np-preview-btn');
+    const speakBtn = meta.bodyEl.querySelector('.np-speak');
     const dlBtn = meta.bodyEl.querySelector('.np-dl');
+    const allBookLbl = meta.bodyEl.querySelector('.np-find-allbook-lbl');
+    const allBookCb = meta.bodyEl.querySelector('.np-find-allbook');
 
     let savedRange = null;
     function saveSelection() {
@@ -208,13 +263,27 @@
     richEl.addEventListener('mouseup', saveSelection);
     richEl.addEventListener('keyup', saveSelection);
 
+    function stripHtmlToText(h) {
+      return String(h || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
     function updateStats() {
       const txt = state.mode === 'rich' ? (richEl.innerText || '') : (plainEl.value || '');
       const trimmed = txt.trim();
       const words = trimmed ? trimmed.split(/\s+/).length : 0;
       const lines = txt ? txt.split('\n').length : 1;
       const mins = Math.max(1, Math.ceil(words / 220));
-      statsEl.textContent = `${words} ${npT('words', 'mots')} (~${mins} min) · ${txt.length} ${npT('chars', 'car.')} · ${lines} ${npT('line(s)', 'ligne(s)')}`;
+      let extra = '';
+      if (state.epubMode) {
+        let totalW = 0;
+        state.book.chapters.forEach((c, i) => {
+          const tStr = i === state.curCh ? trimmed : stripHtmlToText(c.html);
+          totalW += tStr ? tStr.split(/\s+/).length : 0;
+        });
+        const pages = Math.max(1, Math.ceil(totalW / 275));
+        extra = `  |  📚 ${totalW} ${npT('total words', 'mots au total')} (~${pages} p.)`;
+      }
+      statsEl.textContent = `${words} ${npT('words', 'mots')} (~${mins} min) · ${txt.length} ${npT('chars', 'car.')} · ${lines} ${npT('line(s)', 'ligne(s)')}${extra}`;
     }
 
     function syncChapterFromEditor() {
@@ -235,6 +304,197 @@
       renderEpubSidebar();
     }
 
+    // Export helpers
+    function buildFullBookHtml(forPrint = false) {
+      syncChapterFromEditor();
+      const m = state.book.metadata;
+      const coverSec = state.book.cover_b64
+        ? `<div class="book-cover" style="text-align:center;page-break-after:always;margin-bottom:2em"><img src="${state.book.cover_b64}" style="max-width:100%;max-height:85vh;border-radius:6px"/><h1>${escHtml(m.title || '')}</h1><p style="font-style:italic">${escHtml(m.author || '')}</p></div>`
+        : `<div class="book-title" style="text-align:center;page-break-after:always;margin:3em 0"><h1>${escHtml(m.title || '')}</h1><p style="font-style:italic">${escHtml(m.author || '')}</p></div>`;
+      const tocSec = `<nav class="book-toc" style="page-break-after:always;margin-bottom:2em"><h2>${npT('Table of Contents', 'Table des matières')}</h2><ol>${state.book.chapters.map((c, i) => `<li><a href="#ch_${i + 1}">${escHtml(c.title)}</a></li>`).join('')}</ol></nav>`;
+      const bodySec = state.book.chapters.map((c, i) =>
+        `<section id="ch_${i + 1}" class="book-chapter" style="${forPrint ? 'page-break-before:always;' : 'margin-top:2.5em;'}">${c.html}</section>`
+      ).join('\n');
+
+      return `<!DOCTYPE html>
+<html lang="${escHtml(m.language || 'en')}">
+<head>
+<meta charset="UTF-8">
+<meta name="author" content="${escHtml(m.author || '')}">
+<title>${escHtml(m.title || 'Book')}</title>
+<style>
+${state.book.css || ''}
+body { max-width: 780px; margin: 2em auto; padding: 0 1.2em; }
+img { max-width: 100%; height: auto; }
+@media print { body { max-width: none; margin: 1.5cm; } }
+</style>
+</head>
+<body>
+${coverSec}
+${tocSec}
+${bodySec}
+</body>
+</html>`;
+    }
+
+    function exportBookAs(fmt) {
+      syncChapterFromEditor();
+      const baseName = (state.book.metadata.title || 'book').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      if (fmt === 'html') {
+        downloadBlob(buildFullBookHtml(false), baseName + '.html', 'text/html;charset=utf-8');
+        showToast(npT('Exported to HTML!', 'Exporté en HTML !'), 'ok');
+      } else if (fmt === 'md') {
+        const m = state.book.metadata;
+        let out = `# ${m.title || 'Book'}\n\n*${m.author || ''}*\n\n---\n\n`;
+        state.book.chapters.forEach(c => {
+          out += `## ${c.title}\n\n${htmlToMarkdown(c.html)}\n\n---\n\n`;
+        });
+        downloadBlob(out, baseName + '.md', 'text/markdown;charset=utf-8');
+        showToast(npT('Exported to Markdown!', 'Exporté en Markdown !'), 'ok');
+      } else if (fmt === 'txt') {
+        const m = state.book.metadata;
+        let out = `${(m.title || 'Book').toUpperCase()}\n${m.author || ''}\n${'='.repeat(40)}\n\n`;
+        state.book.chapters.forEach((c, i) => {
+          out += `\n\n--- ${i + 1}. ${c.title} ---\n\n${htmlToMarkdown(c.html)}\n`;
+        });
+        downloadBlob(out.trim() + '\n', baseName + '.txt', 'text/plain;charset=utf-8');
+        showToast(npT('Exported to TXT!', 'Exporté en TXT !'), 'ok');
+      } else if (fmt === 'pdf') {
+        const w = window.open('', '_blank', 'width=900,height=740');
+        if (!w) return;
+        w.document.write(buildFullBookHtml(true));
+        w.document.close();
+        setTimeout(() => w.print(), 250);
+      }
+    }
+
+    // Auto-split current text into chapters
+    function autoSplitChapters() {
+      syncChapterFromEditor();
+      const rawHtml = state.book.chapters[state.curCh]?.html || '';
+      const rawText = state.mode === 'rich' ? (richEl.innerText || '') : (plainEl.value || '');
+      let parts = [];
+
+      // Try splitting on <h1> / <h2> first
+      if (/<h[12][^>]*>/i.test(rawHtml) && rawHtml.split(/<h[12][^>]*>/i).length > 2) {
+        const tokens = rawHtml.split(/(?=<h[12][^>]*>)/i).map(x => x.trim()).filter(Boolean);
+        tokens.forEach((tok, idx) => {
+          const m = tok.match(/<h[12][^>]*>(.*?)<\/h[12]>/i);
+          const title = m ? m[1].replace(/<[^>]+>/g, '').trim() : (npT('Chapter ', 'Chapitre ') + (idx + 1));
+          parts.push({ id: 'chap_' + (idx + 1), title, html: tok });
+        });
+      } else {
+        // Split on lines starting with Chapter / Chapitre / #
+        const lines = rawText.split(/\r?\n/);
+        let curTitle = null;
+        let curBuf = [];
+        const headingRx = /^(?:#{1,2}\s+|(?:chapter|chapitre|partie|part)\s+[0-9ivxlcdm]+[:.\-\s]*)(.*)$/i;
+        lines.forEach(line => {
+          const tr = line.trim();
+          if (headingRx.test(tr)) {
+            if (curTitle !== null || curBuf.some(l => l.trim())) {
+              const tName = curTitle || npT('Prologue', 'Prologue');
+              const bodyHtml = curBuf.filter(l => l.trim()).map(l => `<p>${escHtml(l)}</p>`).join('');
+              parts.push({ id: 'chap_' + (parts.length + 1), title: tName, html: `<h1>${escHtml(tName)}</h1>${bodyHtml || '<p></p>'}` });
+            }
+            curTitle = tr.replace(/^#{1,2}\s+/, '').trim();
+            curBuf = [];
+          } else {
+            curBuf.push(line);
+          }
+        });
+        if (curTitle !== null || curBuf.some(l => l.trim())) {
+          const tName = curTitle || (npT('Chapter ', 'Chapitre ') + (parts.length + 1));
+          const bodyHtml = curBuf.filter(l => l.trim()).map(l => `<p>${escHtml(l)}</p>`).join('');
+          parts.push({ id: 'chap_' + (parts.length + 1), title: tName, html: `<h1>${escHtml(tName)}</h1>${bodyHtml || '<p></p>'}` });
+        }
+      }
+
+      if (parts.length < 2) {
+        showToast(npT('No chapter headings found (use "Chapter 1", "Chapitre 1", "# Title" or H1).', 'Aucun titre de chapitre détecté (utilisez "Chapitre 1", "Chapter 1", "# Titre" ou H1).'), 'err');
+        return;
+      }
+      if (!confirm(npT(`Split into ${parts.length} chapters?`, `Découper en ${parts.length} chapitres ?`))) return;
+      state.book.chapters.splice(state.curCh, 1, ...parts);
+      state.dirty = true;
+      loadChapterToEditor(state.curCh);
+      showToast(npT(`Split into ${parts.length} chapters!`, `Découpé en ${parts.length} chapitres !`), 'ok');
+    }
+
+    // E-Reader Preview Modal
+    function openEreaderPreview() {
+      syncChapterFromEditor();
+      const old = document.getElementById('np-ereader-modal');
+      if (old) old.remove();
+
+      const modal = document.createElement('div');
+      modal.id = 'np-ereader-modal';
+      modal.className = 'win-modal-bg open';
+      modal.innerHTML = `
+        <div class="win-modal" style="max-width:860px;width:94vw;height:86vh;display:flex;flex-direction:column;padding:12px">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--win-border)">
+            <strong>👁️ ${npT('E-Reader Preview', 'Aperçu Liseuse')} — ${escHtml(state.book.metadata.title || '')}</strong>
+            <div class="win-cmd-group">
+              <select id="er-ch-sel" style="width:auto;padding:3px 6px;font-size:.78rem"></select>
+              <button type="button" class="cmd-btn er-th" data-th="day">☀️ ${npT('Day', 'Jour')}</button>
+              <button type="button" class="cmd-btn er-th" data-th="sepia">📜 ${npT('Sepia', 'Sépia')}</button>
+              <button type="button" class="cmd-btn er-th" data-th="night">🌙 ${npT('Night', 'Nuit')}</button>
+              <select id="er-size" style="width:auto;padding:3px 6px;font-size:.78rem">
+                <option value="390px">📱 Mobile</option>
+                <option value="540px" selected>📖 ${npT('E-Reader 6"', 'Liseuse 6"')}</option>
+                <option value="100%">💻 ${npT('Tablet', 'Tablette')}</option>
+              </select>
+              <button type="button" class="btn-win sec" id="er-close">✖</button>
+            </div>
+          </div>
+          <div style="flex:1;min-height:0;display:flex;justify-content:center;padding:12px;background:rgba(0,0,0,0.3);overflow:auto">
+            <iframe id="er-frame" style="width:540px;height:100%;border:1px solid var(--win-border);border-radius:10px;background:#fff;box-shadow:0 12px 32px rgba(0,0,0,0.45)"></iframe>
+          </div>
+        </div>
+      `;
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.body.appendChild(modal);
+
+      const frame = modal.querySelector('#er-frame');
+      const chSel = modal.querySelector('#er-ch-sel');
+      const sizeSel = modal.querySelector('#er-size');
+      let erTheme = 'day';
+      let erIdx = state.book.cover_b64 ? -1 : state.curCh;
+
+      if (state.book.cover_b64) {
+        const opt = document.createElement('option');
+        opt.value = '-1';
+        opt.textContent = '🖼️ ' + npT('Cover', 'Couverture');
+        chSel.appendChild(opt);
+      }
+      state.book.chapters.forEach((c, i) => {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = `${i + 1}. ${c.title}`;
+        chSel.appendChild(opt);
+      });
+      chSel.value = String(erIdx);
+
+      function renderFrame() {
+        const palette = {
+          day: 'body { background:#ffffff !important; color:#1a1a1a !important; }',
+          sepia: 'body { background:#f4ecd8 !important; color:#5b4636 !important; }',
+          night: 'body { background:#18181b !important; color:#e4e4e7 !important; } a { color:#60cdff; }'
+        }[erTheme];
+        const content = erIdx === -1
+          ? `<div style="text-align:center;padding:10px"><img src="${state.book.cover_b64}" style="max-width:100%;max-height:85vh;border-radius:6px"/></div>`
+          : (state.book.chapters[erIdx]?.html || '');
+        frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${state.book.css || ''}\n${palette}\nimg{max-width:100%;height:auto;}</style></head><body>${content}</body></html>`;
+      }
+
+      chSel.onchange = () => { erIdx = parseInt(chSel.value, 10); renderFrame(); };
+      sizeSel.onchange = () => { frame.style.width = sizeSel.value; };
+      modal.querySelectorAll('.er-th').forEach(b => b.onclick = () => { erTheme = b.dataset.th; renderFrame(); });
+      modal.querySelector('#er-close').onclick = () => modal.remove();
+      renderFrame();
+    }
+
+    // Auto-save draft
     function saveDraftLocally() {
       if (!state.dirty) return;
       try {
@@ -285,75 +545,168 @@
     }
 
     const autoSaveTimer = setInterval(saveDraftLocally, 20000);
-    meta.cleanups.push(() => clearInterval(autoSaveTimer));
+    meta.cleanups.push(() => {
+      clearInterval(autoSaveTimer);
+      if (state.speaking && window.speechSynthesis) window.speechSynthesis.cancel();
+    });
 
     function renderEpubSidebar() {
       if (!state.epubMode) return;
-      const m = state.book.metadata;
-      epubSide.innerHTML = `
-        <div style="font-weight:700;font-size:.82rem">📑 ${npT('Chapters', 'Chapitres')}</div>
-        <button type="button" class="btn-win np-ep-add" style="width:100%;font-size:.78rem">+ ${npT('New chapter', 'Nouveau chapitre')}</button>
-        <div style="display:flex;flex-direction:column;gap:4px">
-          ${state.book.chapters.map((c, i) => `
-            <div class="np-ep-row" data-i="${i}" style="display:flex;align-items:center;gap:3px;padding:5px 6px;border-radius:5px;cursor:pointer;background:${i===state.curCh?'rgba(96,205,255,0.2)':'transparent'};border:1px solid ${i===state.curCh?'var(--win-accent)':'var(--win-border)'}">
-              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.78rem">${i+1}. ${escHtml(c.title)}</span>
-              <button type="button" class="cmd-btn np-ep-up" data-i="${i}" title="${npT('Move up', 'Monter')}" style="padding:1px 4px;font-size:.68rem">↑</button>
-              <button type="button" class="cmd-btn np-ep-dn" data-i="${i}" title="${npT('Move down', 'Descendre')}" style="padding:1px 4px;font-size:.68rem">↓</button>
-              <button type="button" class="cmd-btn np-ep-rm" data-i="${i}" title="${npT('Delete chapter', 'Supprimer le chapitre')}" style="padding:1px 4px;font-size:.68rem">🗑️</button>
-            </div>
-          `).join('')}
-        </div>
-        <hr style="border:none;border-top:1px solid var(--win-border);margin:4px 0">
-        <div style="font-weight:700;font-size:.82rem">ℹ️ ${npT('EPUB Metadata', 'Métadonnées EPUB')}</div>
-        <input type="text" class="np-ep-t" value="${escHtml(m.title||'')}" placeholder="${npT('Book title', 'Titre du livre')}" style="font-size:.78rem;padding:4px 6px">
-        <input type="text" class="np-ep-a" value="${escHtml(m.author||'')}" placeholder="${npT('Author', 'Auteur')}" style="font-size:.78rem;padding:4px 6px">
-        <input type="text" class="np-ep-l" value="${escHtml(m.language||'en')}" placeholder="${npT('Language (en, fr)', 'Langue (en, fr)')}" style="font-size:.78rem;padding:4px 6px">
-        <label style="font-size:.74rem;color:var(--win-muted)">${npT('Cover image (JPG/PNG)', 'Couverture (JPG/PNG)')}<input type="file" class="np-ep-cov" accept="image/jpeg,image/png,image/webp" style="width:100%;font-size:.72rem;margin-top:3px"></label>
-        ${state.book.cover_b64 ? `<img src="${state.book.cover_b64}" style="max-width:100%;border-radius:6px;border:1px solid var(--win-border)"><button type="button" class="btn-win sec np-ep-rmcov" style="font-size:.74rem">${npT('Remove cover', 'Retirer la couverture')}</button>` : ''}
-      `;
-      epubSide.querySelector('.np-ep-add').onclick = () => {
-        syncChapterFromEditor();
-        const n = state.book.chapters.length + 1;
-        const chName = npT('Chapter ', 'Chapitre ') + n;
-        state.book.chapters.push({ id: 'chap_' + n, title: chName, html: `<h1>${chName}</h1><p></p>` });
-        state.dirty = true;
-        loadChapterToEditor(state.book.chapters.length - 1);
-      };
-      epubSide.querySelectorAll('.np-ep-row').forEach(r => r.onclick = (e) => {
-        if (e.target.closest('button')) return;
-        syncChapterFromEditor();
-        loadChapterToEditor(parseInt(r.dataset.i, 10));
+      epubSide.querySelectorAll('.np-etab').forEach(b => {
+        b.style.borderBottom = b.dataset.et === state.epubTab ? '2px solid var(--win-accent)' : 'none';
+        b.style.fontWeight = b.dataset.et === state.epubTab ? '700' : '400';
       });
-      epubSide.querySelectorAll('.np-ep-up').forEach(b => b.onclick = () => {
-        syncChapterFromEditor();
-        const i = parseInt(b.dataset.i, 10);
-        if (i > 0) { [state.book.chapters[i-1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i-1]]; state.dirty = true; loadChapterToEditor(i-1); }
-      });
-      epubSide.querySelectorAll('.np-ep-dn').forEach(b => b.onclick = () => {
-        syncChapterFromEditor();
-        const i = parseInt(b.dataset.i, 10);
-        if (i < state.book.chapters.length - 1) { [state.book.chapters[i+1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i+1]]; state.dirty = true; loadChapterToEditor(i+1); }
-      });
-      epubSide.querySelectorAll('.np-ep-rm').forEach(b => b.onclick = () => {
-        if (state.book.chapters.length <= 1) return;
-        syncChapterFromEditor();
-        state.book.chapters.splice(parseInt(b.dataset.i, 10), 1);
-        state.dirty = true;
-        loadChapterToEditor(Math.min(state.curCh, state.book.chapters.length - 1));
-      });
-      epubSide.querySelector('.np-ep-t').oninput = e => { state.book.metadata.title = e.target.value; state.dirty = true; };
-      epubSide.querySelector('.np-ep-a').oninput = e => { state.book.metadata.author = e.target.value; state.dirty = true; };
-      epubSide.querySelector('.np-ep-l').oninput = e => { state.book.metadata.language = e.target.value; state.dirty = true; };
-      epubSide.querySelector('.np-ep-cov').onchange = e => {
-        const f = e.target.files[0];
-        if (!f) return;
-        const rd = new FileReader();
-        rd.onload = () => { state.book.cover_b64 = rd.result; state.dirty = true; renderEpubSidebar(); };
-        rd.readAsDataURL(f);
-      };
-      const rmc = epubSide.querySelector('.np-ep-rmcov');
-      if (rmc) rmc.onclick = () => { state.book.cover_b64 = ''; state.dirty = true; renderEpubSidebar(); };
+
+      if (state.epubTab === 'chapters') {
+        epubSideBody.innerHTML = `
+          <div style="display:flex;gap:4px">
+            <button type="button" class="btn-win np-ep-add" style="flex:1;font-size:.76rem">+ ${npT('Chapter', 'Chapitre')}</button>
+            <button type="button" class="btn-win sec np-ep-split" title="${npT('Auto-split text into chapters', 'Découper auto en chapitres')}" style="font-size:.76rem">✂️ ${npT('Split', 'Découper')}</button>
+          </div>
+          <button type="button" class="btn-win sec np-ep-imp" style="width:100%;font-size:.75rem">📥 ${npT('Import .txt / .md / .html', 'Importer .txt / .md / .html')}</button>
+          <input type="file" class="np-ep-imp-inp" accept=".txt,.md,.html,.htm" style="display:none">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            ${state.book.chapters.map((c, i) => `
+              <div class="np-ep-row" data-i="${i}" style="display:flex;align-items:center;gap:2px;padding:5px 6px;border-radius:5px;cursor:pointer;background:${i===state.curCh?'rgba(96,205,255,0.2)':'transparent'};border:1px solid ${i===state.curCh?'var(--win-accent)':'var(--win-border)'}">
+                <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.78rem">${i+1}. ${escHtml(c.title)}</span>
+                <button type="button" class="cmd-btn np-ep-up" data-i="${i}" title="${npT('Move up', 'Monter')}" style="padding:1px 3px;font-size:.66rem">↑</button>
+                <button type="button" class="cmd-btn np-ep-dn" data-i="${i}" title="${npT('Move down', 'Descendre')}" style="padding:1px 3px;font-size:.66rem">↓</button>
+                ${i < state.book.chapters.length - 1 ? `<button type="button" class="cmd-btn np-ep-mrg" data-i="${i}" title="${npT('Merge with next', 'Fusionner avec suivant')}" style="padding:1px 3px;font-size:.66rem">⛓️</button>` : ''}
+                <button type="button" class="cmd-btn np-ep-rm" data-i="${i}" title="${npT('Delete chapter', 'Supprimer')}" style="padding:1px 3px;font-size:.66rem">🗑️</button>
+              </div>
+            `).join('')}
+          </div>
+        `;
+        epubSideBody.querySelector('.np-ep-add').onclick = () => {
+          syncChapterFromEditor();
+          const n = state.book.chapters.length + 1;
+          const chName = npT('Chapter ', 'Chapitre ') + n;
+          state.book.chapters.push({ id: 'chap_' + n, title: chName, html: `<h1>${chName}</h1><p></p>` });
+          state.dirty = true;
+          loadChapterToEditor(state.book.chapters.length - 1);
+        };
+        epubSideBody.querySelector('.np-ep-split').onclick = autoSplitChapters;
+        const impInp = epubSideBody.querySelector('.np-ep-imp-inp');
+        epubSideBody.querySelector('.np-ep-imp').onclick = () => impInp.click();
+        impInp.onchange = (e) => {
+          const f = e.target.files[0];
+          if (!f) return;
+          const rd = new FileReader();
+          rd.onload = () => {
+            syncChapterFromEditor();
+            const raw = String(rd.result || '');
+            const baseT = f.name.replace(/\.[^.]+$/, '');
+            let bodyHtml = '';
+            if (/\.html?$/i.test(f.name)) {
+              const mb = raw.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+              bodyHtml = mb ? mb[1].trim() : raw;
+            } else {
+              bodyHtml = `<h1>${escHtml(baseT)}</h1>` + raw.split(/\r?\n\r?\n+/).map(p => `<p>${escHtml(p).replace(/\r?\n/g, '<br/>')}</p>`).join('');
+            }
+            state.book.chapters.push({ id: 'chap_' + (state.book.chapters.length + 1), title: baseT, html: bodyHtml });
+            state.dirty = true;
+            loadChapterToEditor(state.book.chapters.length - 1);
+            showToast(npT('Chapter imported!', 'Chapitre importé !'), 'ok');
+          };
+          rd.readAsText(f);
+          impInp.value = '';
+        };
+        epubSideBody.querySelectorAll('.np-ep-row').forEach(r => r.onclick = (e) => {
+          if (e.target.closest('button')) return;
+          syncChapterFromEditor();
+          loadChapterToEditor(parseInt(r.dataset.i, 10));
+        });
+        epubSideBody.querySelectorAll('.np-ep-up').forEach(b => b.onclick = () => {
+          syncChapterFromEditor();
+          const i = parseInt(b.dataset.i, 10);
+          if (i > 0) { [state.book.chapters[i-1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i-1]]; state.dirty = true; loadChapterToEditor(i-1); }
+        });
+        epubSideBody.querySelectorAll('.np-ep-dn').forEach(b => b.onclick = () => {
+          syncChapterFromEditor();
+          const i = parseInt(b.dataset.i, 10);
+          if (i < state.book.chapters.length - 1) { [state.book.chapters[i+1], state.book.chapters[i]] = [state.book.chapters[i], state.book.chapters[i+1]]; state.dirty = true; loadChapterToEditor(i+1); }
+        });
+        epubSideBody.querySelectorAll('.np-ep-mrg').forEach(b => b.onclick = () => {
+          syncChapterFromEditor();
+          const i = parseInt(b.dataset.i, 10);
+          if (i < state.book.chapters.length - 1) {
+            state.book.chapters[i].html += '\n<hr/>\n' + state.book.chapters[i + 1].html;
+            state.book.chapters.splice(i + 1, 1);
+            state.dirty = true;
+            loadChapterToEditor(i);
+          }
+        });
+        epubSideBody.querySelectorAll('.np-ep-rm').forEach(b => b.onclick = () => {
+          if (state.book.chapters.length <= 1) return;
+          syncChapterFromEditor();
+          state.book.chapters.splice(parseInt(b.dataset.i, 10), 1);
+          state.dirty = true;
+          loadChapterToEditor(Math.min(state.curCh, state.book.chapters.length - 1));
+        });
+      } else if (state.epubTab === 'meta') {
+        const m = state.book.metadata;
+        epubSideBody.innerHTML = `
+          <div style="font-weight:700;font-size:.82rem">ℹ️ ${npT('EPUB Metadata', 'Métadonnées EPUB')}</div>
+          <label style="font-size:.74rem;color:var(--win-muted)">${npT('Book title', 'Titre du livre')}<input type="text" class="np-ep-t" value="${escHtml(m.title||'')}" style="font-size:.78rem;padding:4px 6px;margin-top:2px"></label>
+          <label style="font-size:.74rem;color:var(--win-muted)">${npT('Author', 'Auteur')}<input type="text" class="np-ep-a" value="${escHtml(m.author||'')}" style="font-size:.78rem;padding:4px 6px;margin-top:2px"></label>
+          <label style="font-size:.74rem;color:var(--win-muted)">${npT('Language (en, fr)', 'Langue (en, fr)')}<input type="text" class="np-ep-l" value="${escHtml(m.language||'en')}" style="font-size:.78rem;padding:4px 6px;margin-top:2px"></label>
+          <label style="font-size:.74rem;color:var(--win-muted)">${npT('Publisher', 'Éditeur')}<input type="text" class="np-ep-pub" value="${escHtml(m.publisher||'')}" style="font-size:.78rem;padding:4px 6px;margin-top:2px"></label>
+          <label style="font-size:.74rem;color:var(--win-muted)">${npT('Description / Summary', 'Description / Résumé')}<textarea class="np-ep-desc" rows="3" style="width:100%;font-size:.76rem;padding:5px;margin-top:2px;background:var(--win-bg);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">${escHtml(m.description||'')}</textarea></label>
+          <label style="font-size:.74rem;color:var(--win-muted)">${npT('Cover image (JPG/PNG)', 'Couverture (JPG/PNG)')}<input type="file" class="np-ep-cov" accept="image/jpeg,image/png,image/webp" style="width:100%;font-size:.72rem;margin-top:3px"></label>
+          ${state.book.cover_b64 ? `<img src="${state.book.cover_b64}" style="max-width:100%;border-radius:6px;border:1px solid var(--win-border)"><button type="button" class="btn-win sec np-ep-rmcov" style="font-size:.74rem">${npT('Remove cover', 'Retirer la couverture')}</button>` : ''}
+        `;
+        epubSideBody.querySelector('.np-ep-t').oninput = e => { state.book.metadata.title = e.target.value; state.dirty = true; };
+        epubSideBody.querySelector('.np-ep-a').oninput = e => { state.book.metadata.author = e.target.value; state.dirty = true; };
+        epubSideBody.querySelector('.np-ep-l').oninput = e => { state.book.metadata.language = e.target.value; state.dirty = true; };
+        epubSideBody.querySelector('.np-ep-pub').oninput = e => { state.book.metadata.publisher = e.target.value; state.dirty = true; };
+        epubSideBody.querySelector('.np-ep-desc').oninput = e => { state.book.metadata.description = e.target.value; state.dirty = true; };
+        epubSideBody.querySelector('.np-ep-cov').onchange = e => {
+          const f = e.target.files[0];
+          if (!f) return;
+          const rd = new FileReader();
+          rd.onload = () => { state.book.cover_b64 = rd.result; state.dirty = true; renderEpubSidebar(); };
+          rd.readAsDataURL(f);
+        };
+        const rmc = epubSideBody.querySelector('.np-ep-rmcov');
+        if (rmc) rmc.onclick = () => { state.book.cover_b64 = ''; state.dirty = true; renderEpubSidebar(); };
+      } else if (state.epubTab === 'css') {
+        epubSideBody.innerHTML = `
+          <div style="font-weight:700;font-size:.82rem">🎨 ${npT('Book CSS Stylesheet', 'Feuille de style CSS')}</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            <button type="button" class="preset-btn np-css-pre" data-p="novel">📖 ${npT('Novel', 'Roman')}</button>
+            <button type="button" class="preset-btn np-css-pre" data-p="modern">✨ ${npT('Modern', 'Moderne')}</button>
+            <button type="button" class="preset-btn np-css-pre" data-p="tech">💻 ${npT('Tech', 'Technique')}</button>
+          </div>
+          <textarea class="np-css-ed" style="flex:1;min-height:360px;width:100%;font-family:Consolas,monospace;font-size:.76rem;padding:8px;background:var(--win-bg);color:var(--win-text);border:1px solid var(--win-border);border-radius:6px">${escHtml(state.book.css || '')}</textarea>
+        `;
+        const ed = epubSideBody.querySelector('.np-css-ed');
+        ed.oninput = e => { state.book.css = e.target.value; state.dirty = true; };
+        epubSideBody.querySelectorAll('.np-css-pre').forEach(b => b.onclick = () => {
+          state.book.css = CSS_PRESETS[b.dataset.p] || CSS_PRESETS.novel;
+          ed.value = state.book.css;
+          state.dirty = true;
+          showToast(npT('CSS preset applied!', 'Style CSS appliqué !'), 'ok');
+        });
+      } else {
+        epubSideBody.innerHTML = `
+          <div style="font-weight:700;font-size:.82rem">📤 ${npT('Convert & Export Book', 'Convertir & Exporter le livre')}</div>
+          <small style="color:var(--win-muted)">${npT('Export your entire EPUB book (all chapters) into another format:', 'Exporter tout le livre EPUB (tous les chapitres) vers un autre format :')}</small>
+          <button type="button" class="btn-win np-exp-btn" data-fmt="pdf" style="width:100%">📕 ${npT('Export / Print Book PDF', 'Exporter / Imprimer PDF Livre')}</button>
+          <button type="button" class="btn-win sec np-exp-btn" data-fmt="html" style="width:100%">🌐 ${npT('Export Standalone HTML', 'Exporter en HTML autonome')}</button>
+          <button type="button" class="btn-win sec np-exp-btn" data-fmt="md" style="width:100%">📝 ${npT('Export Markdown (.md)', 'Exporter en Markdown (.md)')}</button>
+          <button type="button" class="btn-win sec np-exp-btn" data-fmt="txt" style="width:100%">📄 ${npT('Export Plain Text (.txt)', 'Exporter en Texte brut (.txt)')}</button>
+          <hr style="border:none;border-top:1px solid var(--win-border);margin:4px 0">
+          <button type="button" class="btn-win sec np-exp-prev" style="width:100%">👁️ ${npT('Open E-Reader Preview', 'Ouvrir l\'aperçu Liseuse')}</button>
+        `;
+        epubSideBody.querySelectorAll('.np-exp-btn').forEach(b => b.onclick = () => exportBookAs(b.dataset.fmt));
+        epubSideBody.querySelector('.np-exp-prev').onclick = openEreaderPreview;
+      }
     }
+
+    epubSide.querySelectorAll('.np-etab').forEach(b => b.onclick = () => {
+      state.epubTab = b.dataset.et;
+      renderEpubSidebar();
+    });
 
     function setMode(newMode) {
       if (newMode === state.mode) return;
@@ -373,11 +726,14 @@
     }
 
     modeBtn.onclick = () => setMode(state.mode === 'text' ? 'rich' : 'text');
+    previewBtn.onclick = openEreaderPreview;
 
     epubBtn.onclick = () => {
       state.epubMode = !state.epubMode;
       epubSide.style.display = state.epubMode ? 'flex' : 'none';
       chBar.style.display = state.epubMode ? 'flex' : 'none';
+      previewBtn.style.display = state.epubMode ? 'inline-flex' : 'none';
+      allBookLbl.style.display = state.epubMode ? 'flex' : 'none';
       epubBtn.style.background = state.epubMode ? 'var(--win-accent)' : '';
       epubBtn.style.color = state.epubMode ? '#000' : '';
       statusLbl.textContent = state.epubMode ? 'EPUB 3' : 'UTF-8';
@@ -386,7 +742,28 @@
         setMode('rich');
         state.book.chapters[state.curCh].html = richEl.innerHTML;
         loadChapterToEditor(state.curCh);
+      } else {
+        updateStats();
       }
+    };
+
+    // Text-to-Speech
+    speakBtn.onclick = () => {
+      if (!window.speechSynthesis) { showToast('TTS unavailable', 'err'); return; }
+      if (state.speaking) {
+        window.speechSynthesis.cancel();
+        state.speaking = false;
+        speakBtn.textContent = '🔊';
+        return;
+      }
+      const txt = (state.mode === 'rich' ? richEl.innerText : plainEl.value).trim();
+      if (!txt) return;
+      const u = new SpeechSynthesisUtterance(txt.slice(0, 15000));
+      u.lang = (state.epubMode && state.book.metadata.language) ? state.book.metadata.language : (langVal === 'fr' ? 'fr-FR' : 'en-US');
+      u.onend = () => { state.speaking = false; speakBtn.textContent = '🔊'; };
+      state.speaking = true;
+      speakBtn.textContent = '⏹️';
+      window.speechSynthesis.speak(u);
     };
 
     // Text tools
@@ -445,6 +822,7 @@
       state.dirty = true; updateStats();
     };
     meta.bodyEl.querySelector('.np-print').onclick = () => {
+      if (state.epubMode) { exportBookAs('pdf'); return; }
       const w = window.open('', '_blank', 'width=820,height=700');
       const content = state.mode === 'rich' ? richEl.innerHTML : ('<pre style="white-space:pre-wrap;font-family:monospace">' + escHtml(plainEl.value) + '</pre>');
       w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${escHtml(pathInp.value)}</title></head><body style="font-family:Georgia,serif;padding:24px">${content}</body></html>`);
@@ -452,7 +830,7 @@
       w.print();
     };
 
-    // Find & Replace
+    // Find & Replace (supports Whole Book in EPUB mode)
     const findIn = meta.bodyEl.querySelector('.np-find-in');
     const replIn = meta.bodyEl.querySelector('.np-repl-in');
     const caseCb = meta.bodyEl.querySelector('.np-find-case');
@@ -475,9 +853,22 @@
       if (!q) return;
       const flags = caseCb.checked ? 'g' : 'gi';
       const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
-      if (state.mode === 'text') plainEl.value = plainEl.value.replace(rx, replIn.value);
-      else richEl.innerHTML = richEl.innerHTML.replace(rx, replIn.value);
-      state.dirty = true; updateStats();
+      if (state.epubMode && allBookCb && allBookCb.checked) {
+        syncChapterFromEditor();
+        let count = 0;
+        state.book.chapters.forEach(c => {
+          const m = c.html.match(rx);
+          if (m) count += m.length;
+          c.html = c.html.replace(rx, replIn.value);
+        });
+        loadChapterToEditor(state.curCh);
+        state.dirty = true;
+        showToast(npT(`Replaced ${count} occurrence(s) across the book.`, `${count} occurrence(s) remplacée(s) dans tout le livre.`), 'ok');
+      } else {
+        if (state.mode === 'text') plainEl.value = plainEl.value.replace(rx, replIn.value);
+        else richEl.innerHTML = richEl.innerHTML.replace(rx, replIn.value);
+        state.dirty = true; updateStats();
+      }
     };
 
     // Rich formatting + Colors + Fonts + Insertions
