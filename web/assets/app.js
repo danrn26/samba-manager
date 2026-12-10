@@ -361,6 +361,34 @@ const windowsRegistry = new Map();
 let internalDragItems = null;
 let pickerTargetWinId = null;
 
+const WIN_GEOM_KEY = 'win11_geom_' + CUR_USER;
+
+function loadWinGeom(key) {
+  try {
+    const all = JSON.parse(localStorage.getItem(WIN_GEOM_KEY) || '{}');
+    return all[key] || null;
+  } catch (e) { return null; }
+}
+
+function saveWinGeom(key, winEl) {
+  if (!key || !winEl || winEl.classList.contains('minimized')) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(WIN_GEOM_KEY) || '{}');
+    const isMax = winEl.classList.contains('maximized');
+    const prev = all[key] || {};
+    all[key] = isMax
+      ? { ...prev, maximized: true }
+      : {
+          left: winEl.offsetLeft,
+          top: winEl.offsetTop,
+          width: winEl.offsetWidth,
+          height: winEl.offsetHeight,
+          maximized: false
+        };
+    localStorage.setItem(WIN_GEOM_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+
 function createOSWindow({ title, icon, width = 940, height = 600, type = 'generic', singletonKey = null, resizable = true }) {
   if (singletonKey) {
     for (const [id, meta] of windowsRegistry.entries()) {
@@ -375,16 +403,24 @@ function createOSWindow({ title, icon, width = 940, height = 600, type = 'generi
   windowCounter++;
   const winId = 'oswin_' + windowCounter;
   const offset = ((windowCounter - 1) % 7) * 28;
-  const safeW = Math.min(window.innerWidth - 40, width);
-  const safeH = Math.min(window.innerHeight - 70, height);
+const geomKey = singletonKey || type;
+  const savedGeom = loadWinGeom(geomKey);
+
+  const safeW = Math.min(window.innerWidth - 40, savedGeom?.width || width);
+  const safeH = Math.min(window.innerHeight - 70, savedGeom?.height || height);
+  const defLeft = Math.max(16, Math.min(window.innerWidth - safeW - 16, 120 + offset));
+  const defTop = Math.max(12, Math.min(window.innerHeight - safeH - 56, 24 + offset));
 
   const winEl = document.createElement('div');
   winEl.className = 'os-window' + (resizable ? '' : ' no-resize');
   winEl.id = winId;
   winEl.style.width = safeW + 'px';
   winEl.style.height = safeH + 'px';
-  winEl.style.left = Math.max(16, Math.min(window.innerWidth - safeW - 16, 120 + offset)) + 'px';
-  winEl.style.top = Math.max(12, Math.min(window.innerHeight - safeH - 56, 24 + offset)) + 'px';
+  winEl.style.left = Math.max(0, Math.min(window.innerWidth - 100, savedGeom?.left ?? defLeft)) + 'px';
+  winEl.style.top = Math.max(0, Math.min(window.innerHeight - 90, savedGeom?.top ?? defTop)) + 'px';
+  if (resizable && savedGeom?.maximized) {
+    winEl.classList.add('maximized');
+  }
 
   winEl.innerHTML = `
     <div class="os-win-header">
@@ -439,7 +475,12 @@ function createOSWindow({ title, icon, width = 940, height = 600, type = 'generi
     winEl.style.left = Math.max(-winEl.offsetWidth + 100, Math.min(maxL, e.clientX - startX)) + 'px';
     winEl.style.top = Math.max(0, Math.min(maxT, e.clientY - startY)) + 'px';
   };
-  const onWinUp = () => { dragging = false; };
+const onWinUp = () => {
+    if (dragging) {
+      dragging = false;
+      saveWinGeom(geomKey, winEl);
+    }
+  };
   window.addEventListener('mousemove', onWinMove);
   window.addEventListener('mouseup', onWinUp);
   meta.cleanups.push(() => {
@@ -448,12 +489,21 @@ function createOSWindow({ title, icon, width = 940, height = 600, type = 'generi
   });
 
   if (resizable) {
+    winEl.addEventListener('mouseup', () => {
+      if (!winEl.classList.contains('maximized')) {
+        saveWinGeom(geomKey, winEl);
+      }
+    });
     header.addEventListener('dblclick', (e) => {
-      if (!e.target.closest('.os-win-controls')) winEl.classList.toggle('maximized');
+      if (!e.target.closest('.os-win-controls')) {
+        winEl.classList.toggle('maximized');
+        saveWinGeom(geomKey, winEl);
+      }
     });
     winEl.querySelector('.act-max').addEventListener('click', (e) => {
       e.stopPropagation();
       winEl.classList.toggle('maximized');
+      saveWinGeom(geomKey, winEl);
       focusOSWindow(winId);
     });
   }

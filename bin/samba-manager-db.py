@@ -618,7 +618,7 @@ def run_full_backup(conn, mode="manual"):
         with open(arc_path, "rb") as fa:
             blob = fa.read()
 
-        cmd = ["rsync", "-a", "--delete", "--exclude=aquota.user", "--exclude=aquota.group", "--exclude=lost+found"]
+        cmd = ["rsync", "-a", "--chown=root:root", "--delete", "--exclude=aquota.user", "--exclude=aquota.group", "--exclude=lost+found"]
         if os.path.islink(latest) and os.path.isdir(latest):
             cmd.append(f"--link-dest={latest}")
         cmd.extend([f"{data_dir}/", f"{snap_in_prog}/"])
