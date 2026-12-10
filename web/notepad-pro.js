@@ -1,4 +1,8 @@
 (function () {
+  function npT(en, fr) {
+    const l = (typeof currentLang !== 'undefined' ? currentLang : (localStorage.getItem('win_ui_lang') || 'en'));
+    return l === 'fr' ? fr : en;
+  }
   window.isEpubFile = function (name) {
     return /\.epub$/i.test(String(name || ''));
   };
@@ -48,7 +52,7 @@
             <button type="button" class="cmd-btn np-new" title="Nouveau / New">📄</button>
             <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="fichier.txt ou livre.epub" style="width:185px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
             <button type="button" class="cmd-btn primary np-save" title="Enregistrer (Ctrl+S)">💾 Save</button>
-            <button type="button" class="cmd-btn np-saveas" title="Enregistrer sous...">📁 Sous...</button>
+            <button type="button" class="cmd-btn np-saveas" title="Enregistrer sous...">📁 ${npT('Save as...', 'Sous...')}</button>
             <button type="button" class="cmd-btn np-dl" ${isNew ? 'style="display:none"' : ''} title="Télécharger">⬇️</button>
             <button type="button" class="cmd-btn np-print" title="Imprimer / PDF (Ctrl+P)">🖨️</button>
           </div>
@@ -565,31 +569,33 @@
     }
 
     function openNotepadProSaveModal(onConfirm) {
-      let modal = document.getElementById('np-pro-save-modal');
+      const oldModal = document.getElementById('np-pro-save-modal');
+      if (oldModal) oldModal.remove();
+      let modal = null;
       if (!modal) {
         modal = document.createElement('div');
         modal.id = 'np-pro-save-modal';
         modal.className = 'win-modal-bg';
         modal.innerHTML = `
           <div class="win-modal" style="max-width:540px">
-            <h3>💾 Enregistrer le fichier</h3>
+            <h3>💾 ${npT('Save file', 'Enregistrer le fichier')}</h3>
             <div class="act-row" style="margin-bottom:8px">
               <select id="np-sm-share" style="flex:1"></select>
-              <button type="button" class="btn-win sec" id="np-sm-up" title="Dossier parent">⬆️</button>
-              <button type="button" class="btn-win sec" id="np-sm-mkdir" title="Nouveau dossier">➕ Dossier</button>
+              <button type="button" class="btn-win sec" id="np-sm-up" title="${npT('Parent folder', 'Dossier parent')}">⬆️</button>
+              <button type="button" class="btn-win sec" id="np-sm-mkdir" title="${npT('New folder', 'Nouveau dossier')}">➕ ${npT('Folder', 'Dossier')}</button>
             </div>
             <div style="font-size:.8rem;color:var(--win-muted);margin-bottom:6px">
-              Emplacement : <strong id="np-sm-curpath" style="color:var(--win-text)">/</strong>
+              ${npT('Location:', 'Emplacement :')} <strong id="np-sm-curpath" style="color:var(--win-text)">/</strong>
             </div>
             <div id="np-sm-list" class="np-open-list" style="max-height:220px;margin-bottom:10px"></div>
             <div style="margin-bottom:8px">
-              <small style="color:var(--win-muted)">Nom du fichier</small>
+              <small style="color:var(--win-muted)">${npT('File name', 'Nom du fichier')}</small>
               <input type="text" id="np-sm-fname" placeholder="note.txt" required>
             </div>
             <div id="np-sm-warn" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,0.18);border:1px solid #f59e0b;color:#fcd34d;font-size:.82rem"></div>
             <div class="act-row" style="justify-content:flex-end">
-              <button type="button" class="btn-win sec" id="np-sm-cancel">Annuler</button>
-              <button type="button" class="btn-win" id="np-sm-ok">💾 Enregistrer ici</button>
+              <button type="button" class="btn-win sec" id="np-sm-cancel">${npT('Cancel', 'Annuler')}</button>
+              <button type="button" class="btn-win" id="np-sm-ok">💾 ${npT('Save here', 'Enregistrer ici')}</button>
             </div>
           </div>
         `;
@@ -623,7 +629,7 @@
         browseShare = sh;
         browseDir = dir;
         curPathLbl.textContent = `${sh} / ${dir}`;
-        listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">Chargement...</div>';
+        listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">${npT('Loading...', 'Chargement...')}</div>';
         warnEl.style.display = 'none';
         try {
           const r = await fetch(`/?ajax_list=1&share=${encodeURIComponent(sh)}&path=${encodeURIComponent(dir)}`);
@@ -638,12 +644,12 @@
           const dirs = entries.filter(e => e.is_dir);
           const files = entries.filter(e => !e.is_dir);
           if (!dirs.length && !files.length) {
-            listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">Dossier vide</div>';
+            listEl.innerHTML = '<div style="padding:10px;color:var(--win-muted)">${npT('Empty folder', 'Dossier vide')}</div>';
           }
           dirs.forEach(d => {
             const row = document.createElement('div');
             row.className = 'np-open-row';
-            row.innerHTML = `<span>📁 ${escHtml(d.name)}</span><small style="color:var(--win-muted)">Ouvrir →</small>`;
+            row.innerHTML = `<span>📁 ${escHtml(d.name)}</span><small style="color:var(--win-muted)">${npT('Open →', 'Ouvrir →')}</small>`;
             row.onclick = () => loadDir(browseShare, d.rel);
             listEl.appendChild(row);
           });
@@ -651,7 +657,7 @@
             const row = document.createElement('div');
             row.className = 'np-open-row';
             row.style.opacity = '0.65';
-            row.innerHTML = `<span>📄 ${escHtml(f.name)}</span><small style="color:var(--win-muted)">existant</small>`;
+            row.innerHTML = `<span>📄 ${escHtml(f.name)}</span><small style="color:var(--win-muted)">${npT('existing', 'existant')}</small>`;
             listEl.appendChild(row);
           });
         } catch (e) {

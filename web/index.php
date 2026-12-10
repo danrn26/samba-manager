@@ -6,7 +6,7 @@ if (empty($_SESSION['csrf'])) { $_SESSION['csrf'] = bin2hex(random_bytes(16)); }
 const APP_BASE = '/opt/samba-manager';
 const CFG_FILE = APP_BASE . '/config/mariadb.cnf';
 const TMP_UPLOAD_DIR = APP_BASE . '/tmp';
-const DEFAULT_UI_LANG = '__DEFAULT_LANG_PLACEHOLDER__';
+const DEFAULT_UI_LANG = 'en';
 $app_version = is_file(APP_BASE . '/VERSION') ? trim(file_get_contents(APP_BASE . '/VERSION')) : '3.0.0';
 
 function call_mgr(array $args): array {
@@ -142,6 +142,13 @@ button.submit-btn:hover { background:#4cc2ff; }
   padding:4px 12px; background:var(--win-mica); border-top:1px solid var(--win-border);
   font-size:.76rem; color:var(--win-muted); flex-shrink:0;
 }
+
+:root, [data-theme="dark"], [data-theme="mid"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+select, select option, select optgroup {
+  background-color: var(--win-menu) !important;
+  color: var(--win-text) !important;
+}
 </style>
 </head>
 <body>
@@ -180,7 +187,7 @@ function setLoginLang(l) {
     document.getElementById('btn-sub').textContent = 'Se connecter';
   }
 }
-setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'fr');
+setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'en');
 </script>
 </body>
 </html>
@@ -1118,6 +1125,13 @@ button.active-toggle { outline:2px solid var(--win-accent); }
   padding:10px; font-family:Consolas,monospace; font-size:.78rem; color:var(--win-text);
   white-space:pre-wrap; word-break:break-all; max-height:190px; overflow-y:auto; user-select:text; text-align:left;
 }
+
+:root, [data-theme="dark"], [data-theme="mid"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+select, select option, select optgroup {
+  background-color: var(--win-menu) !important;
+  color: var(--win-text) !important;
+}
 </style>
 </head>
 <body>
@@ -1941,8 +1955,8 @@ const I18N = {
   }
 };
 
-let currentLang = localStorage.getItem('win_ui_lang') || DEFAULT_LANG || 'fr';
-if (!I18N[currentLang]) currentLang = 'fr';
+let currentLang = localStorage.getItem('win_ui_lang') || DEFAULT_LANG || 'en';
+if (!I18N[currentLang]) currentLang = 'en';
 
 function t(key) {
   return (I18N[currentLang] && I18N[currentLang][key]) || I18N.fr[key] || key;
@@ -4938,6 +4952,6 @@ openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) 
 const initFlash = document.getElementById('desktop-flash');
 if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
-<script src="/notepad-pro.js?v=3.2.3"></script>
+<script src="/notepad-pro.js?v=3.2.4"></script>
 </body>
 </html>
