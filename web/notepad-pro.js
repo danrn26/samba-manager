@@ -3,6 +3,7 @@
     const l = (typeof currentLang !== 'undefined' ? currentLang : (localStorage.getItem('win_ui_lang') || 'en'));
     return l === 'fr' ? fr : en;
   }
+
   window.isEpubFile = function (name) {
     return /\.epub$/i.test(String(name || ''));
   };
@@ -37,8 +38,18 @@
       dirty: false,
       isBoundToFile: !isNew,
       book: {
-        metadata: { title: 'Untitled Book', author: userKey, language: langVal, publisher: '', description: '' },
-        chapters: [{ id: 'chap_1', title: 'Chapter 1', html: '<h1>Chapter 1</h1><p></p>' }],
+        metadata: {
+          title: npT('Untitled Book', 'Livre sans titre'),
+          author: userKey,
+          language: langVal,
+          publisher: '',
+          description: ''
+        },
+        chapters: [{
+          id: 'chap_1',
+          title: npT('Chapter 1', 'Chapitre 1'),
+          html: `<h1>${npT('Chapter 1', 'Chapitre 1')}</h1><p></p>`
+        }],
         css: 'body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; }\nh1, h2, h3 { font-family: sans-serif; }\np { text-indent: 1.2em; margin: 0.4em 0; }',
         cover_b64: ''
       }
@@ -46,59 +57,59 @@
 
     meta.bodyEl.innerHTML = `
       <div style="display:flex;flex-direction:column;height:100%;background:var(--win-bg);color:var(--win-text)">
-        <!-- Barre principale -->
+        <!-- Main Toolbar -->
         <div class="np-toolbar" style="flex-wrap:wrap;gap:5px;padding:6px 8px">
           <div class="win-cmd-group">
-            <button type="button" class="cmd-btn np-new" title="Nouveau / New">📄</button>
-            <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="fichier.txt ou livre.epub" style="width:185px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
-            <button type="button" class="cmd-btn primary np-save" title="Enregistrer (Ctrl+S)">💾 Save</button>
-            <button type="button" class="cmd-btn np-saveas" title="Enregistrer sous...">📁 ${npT('Save as...', 'Sous...')}</button>
-            <button type="button" class="cmd-btn np-dl" ${isNew ? 'style="display:none"' : ''} title="Télécharger">⬇️</button>
-            <button type="button" class="cmd-btn np-print" title="Imprimer / PDF (Ctrl+P)">🖨️</button>
+            <button type="button" class="cmd-btn np-new" title="${npT('New document', 'Nouveau document')}">📄</button>
+            <input type="text" class="np-path" value="${escHtml(state.rel || state.name)}" placeholder="${npT('file.txt or book.epub', 'fichier.txt ou livre.epub')}" style="width:185px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
+            <button type="button" class="cmd-btn primary np-save" title="${npT('Save (Ctrl+S)', 'Enregistrer (Ctrl+S)')}">💾 ${npT('Save', 'Enregistrer')}</button>
+            <button type="button" class="cmd-btn np-saveas" title="${npT('Save as...', 'Enregistrer sous...')}">📁 ${npT('Save as...', 'Sous...')}</button>
+            <button type="button" class="cmd-btn np-dl" ${isNew ? 'style="display:none"' : ''} title="${npT('Download', 'Télécharger')}">⬇️</button>
+            <button type="button" class="cmd-btn np-print" title="${npT('Print / PDF (Ctrl+P)', 'Imprimer / PDF (Ctrl+P)')}">🖨️</button>
           </div>
           <div class="cmd-sep"></div>
           <div class="win-cmd-group">
-            <button type="button" class="cmd-btn np-find-toggle" title="Rechercher / Remplacer (Ctrl+F)">🔍</button>
-            <button type="button" class="cmd-btn np-wrap" title="Retour à la ligne">↩️</button>
-            <button type="button" class="cmd-btn np-zout" title="Police -">A-</button>
-            <button type="button" class="cmd-btn np-zin" title="Police +">A+</button>
-            <button type="button" class="cmd-btn np-upper" title="MAJUSCULES">AA</button>
-            <button type="button" class="cmd-btn np-lower" title="minuscules">aa</button>
-            <button type="button" class="cmd-btn np-sort" title="Trier les lignes A-Z">⇅</button>
-            <button type="button" class="cmd-btn np-dedup" title="Supprimer doublons">≠</button>
-            <button type="button" class="cmd-btn np-date" title="Insérer Date/Heure">🕒</button>
+            <button type="button" class="cmd-btn np-find-toggle" title="${npT('Find & Replace (Ctrl+F)', 'Rechercher & Remplacer (Ctrl+F)')}">🔍</button>
+            <button type="button" class="cmd-btn np-wrap" title="${npT('Word wrap', 'Retour à la ligne')}">↩️</button>
+            <button type="button" class="cmd-btn np-zout" title="${npT('Decrease font size', 'Réduire la police')}">A-</button>
+            <button type="button" class="cmd-btn np-zin" title="${npT('Increase font size', 'Agrandir la police')}">A+</button>
+            <button type="button" class="cmd-btn np-upper" title="${npT('UPPERCASE', 'MAJUSCULES')}">AA</button>
+            <button type="button" class="cmd-btn np-lower" title="${npT('lowercase', 'minuscules')}">aa</button>
+            <button type="button" class="cmd-btn np-sort" title="${npT('Sort lines A-Z', 'Trier les lignes A-Z')}">⇅</button>
+            <button type="button" class="cmd-btn np-dedup" title="${npT('Remove duplicate lines', 'Supprimer les doublons')}">≠</button>
+            <button type="button" class="cmd-btn np-date" title="${npT('Insert Date/Time', 'Insérer Date/Heure')}">🕒</button>
           </div>
           <div class="win-cmd-group" style="margin-left:auto">
-            <button type="button" class="cmd-btn np-mode-btn">${state.mode === 'rich' ? '📝 Texte' : '✨ Riche'}</button>
-            <button type="button" class="cmd-btn np-epub-btn" style="${state.epubMode ? 'background:var(--win-accent);color:#000' : ''}">📖 EPUB</button>
+            <button type="button" class="cmd-btn np-mode-btn" title="${npT('Switch Text / Rich mode', 'Basculer mode Texte / Riche')}">${state.mode === 'rich' ? ('📝 ' + npT('Text', 'Texte')) : ('✨ ' + npT('Rich', 'Riche'))}</button>
+            <button type="button" class="cmd-btn np-epub-btn" title="${npT('Toggle EPUB Book Mode', 'Activer/Désactiver le mode livre EPUB')}" style="${state.epubMode ? 'background:var(--win-accent);color:#000' : ''}">📖 EPUB</button>
           </div>
         </div>
 
-        <!-- Bannière de récupération auto-save -->
+        <!-- Auto-save Recovery Banner -->
         <div class="np-draft-bar" style="display:none;padding:6px 12px;background:rgba(245,158,11,0.18);border-bottom:1px solid #f59e0b;align-items:center;justify-content:space-between;gap:8px;font-size:.8rem">
-          <span class="np-draft-msg">💾 Brouillon auto-sauvegardé disponible.</span>
+          <span class="np-draft-msg">💾 ${npT('Auto-saved draft available.', 'Brouillon auto-sauvegardé disponible.')}</span>
           <div class="win-cmd-group">
-            <button type="button" class="cmd-btn primary np-draft-restore">Restaurer</button>
-            <button type="button" class="cmd-btn np-draft-discard">Ignorer</button>
+            <button type="button" class="cmd-btn primary np-draft-restore">${npT('Restore', 'Restaurer')}</button>
+            <button type="button" class="cmd-btn np-draft-discard">${npT('Discard', 'Ignorer')}</button>
           </div>
         </div>
 
-        <!-- Barre Rechercher / Remplacer -->
+        <!-- Find & Replace Bar -->
         <div class="np-find-bar" style="display:none;padding:6px 10px;gap:6px;align-items:center;border-bottom:1px solid var(--win-border);background:var(--win-surface);flex-wrap:wrap">
-          <input type="text" class="np-find-in" placeholder="Rechercher..." style="padding:4px 8px;font-size:.8rem;width:180px">
-          <input type="text" class="np-repl-in" placeholder="Remplacer par..." style="padding:4px 8px;font-size:.8rem;width:180px">
-          <label style="font-size:.76rem;display:flex;align-items:center;gap:4px"><input type="checkbox" class="np-find-case"> Aa</label>
-          <button type="button" class="cmd-btn np-find-next">Suivant</button>
-          <button type="button" class="cmd-btn np-repl-all">Tout remplacer</button>
-          <button type="button" class="cmd-btn np-find-close" style="margin-left:auto">✖</button>
+          <input type="text" class="np-find-in" placeholder="${npT('Find...', 'Rechercher...')}" style="padding:4px 8px;font-size:.8rem;width:180px">
+          <input type="text" class="np-repl-in" placeholder="${npT('Replace with...', 'Remplacer par...')}" style="padding:4px 8px;font-size:.8rem;width:180px">
+          <label style="font-size:.76rem;display:flex;align-items:center;gap:4px" title="${npT('Match case', 'Respecter la casse')}"><input type="checkbox" class="np-find-case"> Aa</label>
+          <button type="button" class="cmd-btn np-find-next">${npT('Next', 'Suivant')}</button>
+          <button type="button" class="cmd-btn np-repl-all">${npT('Replace all', 'Tout remplacer')}</button>
+          <button type="button" class="cmd-btn np-find-close" style="margin-left:auto" title="${npT('Close', 'Fermer')}">✖</button>
         </div>
 
-        <!-- Barre de formatage WYSIWYG enrichie -->
+        <!-- Rich Text WYSIWYG Bar -->
         <div class="np-fmt-bar" style="display:${state.mode === 'rich' ? 'flex' : 'none'};flex-wrap:wrap;gap:4px;padding:5px 10px;border-bottom:1px solid var(--win-border);background:var(--win-surface);align-items:center">
-          <button type="button" class="cmd-btn" data-cmd="undo" title="Annuler">↶</button>
-          <button type="button" class="cmd-btn" data-cmd="redo" title="Rétablir">↷</button>
+          <button type="button" class="cmd-btn" data-cmd="undo" title="${npT('Undo', 'Annuler')}">↶</button>
+          <button type="button" class="cmd-btn" data-cmd="redo" title="${npT('Redo', 'Rétablir')}">↷</button>
           <div class="cmd-sep"></div>
-          <select class="np-font-family" title="Police" style="width:auto;padding:3px 6px;font-size:.78rem">
+          <select class="np-font-family" title="${npT('Font family', 'Police de caractères')}" style="width:auto;padding:3px 6px;font-size:.78rem">
             <option value="Georgia, serif">Georgia</option>
             <option value="'Segoe UI', Arial, sans-serif">Segoe UI</option>
             <option value="Arial, sans-serif">Arial</option>
@@ -107,45 +118,45 @@
             <option value="'Courier New', monospace">Courier New</option>
           </select>
           <div class="cmd-sep"></div>
-          <button type="button" class="cmd-btn" data-cmd="bold" title="Gras"><b>B</b></button>
-          <button type="button" class="cmd-btn" data-cmd="italic" title="Italique"><i>I</i></button>
-          <button type="button" class="cmd-btn" data-cmd="underline" title="Souligné"><u>U</u></button>
-          <button type="button" class="cmd-btn" data-cmd="strikeThrough" title="Barré"><s>S</s></button>
-          <label class="cmd-btn" title="Couleur du texte" style="gap:3px;padding:3px 6px">
+          <button type="button" class="cmd-btn" data-cmd="bold" title="${npT('Bold', 'Gras')}"><b>B</b></button>
+          <button type="button" class="cmd-btn" data-cmd="italic" title="${npT('Italic', 'Italique')}"><i>I</i></button>
+          <button type="button" class="cmd-btn" data-cmd="underline" title="${npT('Underline', 'Souligné')}"><u>U</u></button>
+          <button type="button" class="cmd-btn" data-cmd="strikeThrough" title="${npT('Strikethrough', 'Barré')}"><s>S</s></button>
+          <label class="cmd-btn" title="${npT('Text color', 'Couleur du texte')}" style="gap:3px;padding:3px 6px">
             🎨<input type="color" class="np-fore-color" value="#1a1a1a" style="width:18px;height:18px;padding:0;border:none;background:none;cursor:pointer">
           </label>
-          <label class="cmd-btn" title="Surligner" style="gap:3px;padding:3px 6px">
+          <label class="cmd-btn" title="${npT('Highlight color', 'Couleur de surlignage')}" style="gap:3px;padding:3px 6px">
             🖍️<input type="color" class="np-hilite-color" value="#fef08a" style="width:18px;height:18px;padding:0;border:none;background:none;cursor:pointer">
           </label>
           <div class="cmd-sep"></div>
-          <button type="button" class="cmd-btn" data-blk="H1">H1</button>
-          <button type="button" class="cmd-btn" data-blk="H2">H2</button>
-          <button type="button" class="cmd-btn" data-blk="H3">H3</button>
-          <button type="button" class="cmd-btn" data-blk="P">P</button>
-          <button type="button" class="cmd-btn" data-blk="BLOCKQUOTE" title="Citation">❝</button>
+          <button type="button" class="cmd-btn" data-blk="H1" title="${npT('Heading 1', 'Titre 1')}">H1</button>
+          <button type="button" class="cmd-btn" data-blk="H2" title="${npT('Heading 2', 'Titre 2')}">H2</button>
+          <button type="button" class="cmd-btn" data-blk="H3" title="${npT('Heading 3', 'Titre 3')}">H3</button>
+          <button type="button" class="cmd-btn" data-blk="P" title="${npT('Paragraph', 'Paragraphe')}">P</button>
+          <button type="button" class="cmd-btn" data-blk="BLOCKQUOTE" title="${npT('Quote', 'Citation')}">❝</button>
           <div class="cmd-sep"></div>
-          <button type="button" class="cmd-btn" data-cmd="insertUnorderedList" title="Liste à puces">•</button>
-          <button type="button" class="cmd-btn" data-cmd="insertOrderedList" title="Liste numérotée">1.</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyLeft" title="Aligner à gauche">⬅</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyCenter" title="Centrer">⬌</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyRight" title="Aligner à droite">➡</button>
-          <button type="button" class="cmd-btn" data-cmd="justifyFull" title="Justifier">☰</button>
+          <button type="button" class="cmd-btn" data-cmd="insertUnorderedList" title="${npT('Bulleted list', 'Liste à puces')}">•</button>
+          <button type="button" class="cmd-btn" data-cmd="insertOrderedList" title="${npT('Numbered list', 'Liste numérotée')}">1.</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyLeft" title="${npT('Align left', 'Aligner à gauche')}">⬅</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyCenter" title="${npT('Align center', 'Centrer')}">⬌</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyRight" title="${npT('Align right', 'Aligner à droite')}">➡</button>
+          <button type="button" class="cmd-btn" data-cmd="justifyFull" title="${npT('Justify', 'Justifier')}">☰</button>
           <div class="cmd-sep"></div>
-          <button type="button" class="cmd-btn np-ins-img" title="Insérer une image">🖼️</button>
+          <button type="button" class="cmd-btn np-ins-img" title="${npT('Insert image', 'Insérer une image')}">🖼️</button>
           <input type="file" class="np-ins-img-inp" accept="image/*" style="display:none">
-          <button type="button" class="cmd-btn np-ins-tbl" title="Insérer un tableau">▦</button>
-          <button type="button" class="cmd-btn np-ins-link" title="Insérer un lien">🔗</button>
-          <button type="button" class="cmd-btn" data-cmd="insertHorizontalRule" title="Ligne horizontale">―</button>
-          <button type="button" class="cmd-btn" data-cmd="removeFormat" title="Effacer le format">🧹</button>
+          <button type="button" class="cmd-btn np-ins-tbl" title="${npT('Insert table', 'Insérer un tableau')}">▦</button>
+          <button type="button" class="cmd-btn np-ins-link" title="${npT('Insert link', 'Insérer un lien')}">🔗</button>
+          <button type="button" class="cmd-btn" data-cmd="insertHorizontalRule" title="${npT('Horizontal rule', 'Ligne horizontale')}">―</button>
+          <button type="button" class="cmd-btn" data-cmd="removeFormat" title="${npT('Clear formatting', 'Effacer le formatage')}">🧹</button>
         </div>
 
-        <!-- Zone principale -->
+        <!-- Main Editor Workspace -->
         <div style="display:flex;flex:1;min-height:0">
           <div class="np-epub-side" style="display:${state.epubMode ? 'flex' : 'none'};width:250px;flex-shrink:0;border-right:1px solid var(--win-border);flex-direction:column;background:var(--win-surface);overflow-y:auto;padding:10px;gap:10px"></div>
 
           <div style="flex:1;display:flex;flex-direction:column;min-width:0">
             <div class="np-ch-bar" style="display:${state.epubMode ? 'flex' : 'none'};padding:5px 10px;gap:8px;align-items:center;border-bottom:1px solid var(--win-border);background:var(--win-bg)">
-              <small style="color:var(--win-muted)">Chapitre :</small>
+              <small style="color:var(--win-muted)">${npT('Chapter:', 'Chapitre :')}</small>
               <input type="text" class="np-ch-title" style="flex:1;padding:3px 8px;font-weight:600;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">
             </div>
             <textarea class="np-plain" spellcheck="false" style="display:${state.mode === 'text' ? 'block' : 'none'};flex:1;width:100%;padding:14px;border:none;outline:none;resize:none;background:var(--win-bg);color:var(--win-text);font-family:Consolas,monospace;font-size:${state.fontSize}px;line-height:1.55"></textarea>
@@ -153,9 +164,9 @@
           </div>
         </div>
 
-        <!-- Barre d'état -->
+        <!-- Status Bar -->
         <div style="padding:4px 12px;font-size:.76rem;color:var(--win-muted);border-top:1px solid var(--win-border);display:flex;justify-content:space-between;background:var(--win-surface)">
-          <span class="np-stats">0 mots · 0 car. · 1 ligne</span>
+          <span class="np-stats">0 ${npT('words', 'mots')}</span>
           <span class="np-autosave-lbl" style="color:var(--ok)"></span>
           <span class="np-status-lbl">${state.epubMode ? 'EPUB 3' : 'UTF-8'}</span>
         </div>
@@ -203,12 +214,12 @@
       const words = trimmed ? trimmed.split(/\s+/).length : 0;
       const lines = txt ? txt.split('\n').length : 1;
       const mins = Math.max(1, Math.ceil(words / 220));
-      statsEl.textContent = `${words} mots (~${mins} min) · ${txt.length} car. · ${lines} ligne(s)`;
+      statsEl.textContent = `${words} ${npT('words', 'mots')} (~${mins} min) · ${txt.length} ${npT('chars', 'car.')} · ${lines} ${npT('line(s)', 'ligne(s)')}`;
     }
 
     function syncChapterFromEditor() {
       if (!state.epubMode || !state.book.chapters[state.curCh]) return;
-      state.book.chapters[state.curCh].title = chTitleInp.value.trim() || ('Chapter ' + (state.curCh + 1));
+      state.book.chapters[state.curCh].title = chTitleInp.value.trim() || (npT('Chapter ', 'Chapitre ') + (state.curCh + 1));
       state.book.chapters[state.curCh].html = state.mode === 'rich'
         ? richEl.innerHTML
         : ('<p>' + escHtml(plainEl.value).replace(/\n\n+/g, '</p><p>').replace(/\n/g, '<br/>') + '</p>');
@@ -238,7 +249,7 @@
         };
         localStorage.setItem(draftKey, JSON.stringify(snap));
         const hm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        autoSaveLbl.textContent = `Brouillon auto : ${hm}`;
+        autoSaveLbl.textContent = `${npT('Auto-draft:', 'Brouillon auto :')} ${hm}`;
       } catch (e) {}
     }
 
@@ -249,7 +260,7 @@
         const snap = JSON.parse(raw);
         if (!snap || !snap.ts) return;
         const dt = new Date(snap.ts).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-        draftMsg.textContent = `💾 Brouillon auto-sauvegardé trouvé (${dt}).`;
+        draftMsg.textContent = `💾 ${npT('Auto-saved draft found', 'Brouillon auto-sauvegardé trouvé')} (${dt}).`;
         draftBar.style.display = 'flex';
         meta.bodyEl.querySelector('.np-draft-restore').onclick = () => {
           if (snap.epubMode && snap.book) {
@@ -264,7 +275,7 @@
           }
           state.dirty = true;
           draftBar.style.display = 'none';
-          showToast('Brouillon restauré !', 'ok');
+          showToast(npT('Draft restored!', 'Brouillon restauré !'), 'ok');
         };
         meta.bodyEl.querySelector('.np-draft-discard').onclick = () => {
           localStorage.removeItem(draftKey);
@@ -280,30 +291,31 @@
       if (!state.epubMode) return;
       const m = state.book.metadata;
       epubSide.innerHTML = `
-        <div style="font-weight:700;font-size:.82rem">📑 Chapitres</div>
-        <button type="button" class="btn-win np-ep-add" style="width:100%;font-size:.78rem">+ Nouveau chapitre</button>
+        <div style="font-weight:700;font-size:.82rem">📑 ${npT('Chapters', 'Chapitres')}</div>
+        <button type="button" class="btn-win np-ep-add" style="width:100%;font-size:.78rem">+ ${npT('New chapter', 'Nouveau chapitre')}</button>
         <div style="display:flex;flex-direction:column;gap:4px">
           ${state.book.chapters.map((c, i) => `
             <div class="np-ep-row" data-i="${i}" style="display:flex;align-items:center;gap:3px;padding:5px 6px;border-radius:5px;cursor:pointer;background:${i===state.curCh?'rgba(96,205,255,0.2)':'transparent'};border:1px solid ${i===state.curCh?'var(--win-accent)':'var(--win-border)'}">
               <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.78rem">${i+1}. ${escHtml(c.title)}</span>
-              <button type="button" class="cmd-btn np-ep-up" data-i="${i}" style="padding:1px 4px;font-size:.68rem">↑</button>
-              <button type="button" class="cmd-btn np-ep-dn" data-i="${i}" style="padding:1px 4px;font-size:.68rem">↓</button>
-              <button type="button" class="cmd-btn np-ep-rm" data-i="${i}" style="padding:1px 4px;font-size:.68rem">🗑️</button>
+              <button type="button" class="cmd-btn np-ep-up" data-i="${i}" title="${npT('Move up', 'Monter')}" style="padding:1px 4px;font-size:.68rem">↑</button>
+              <button type="button" class="cmd-btn np-ep-dn" data-i="${i}" title="${npT('Move down', 'Descendre')}" style="padding:1px 4px;font-size:.68rem">↓</button>
+              <button type="button" class="cmd-btn np-ep-rm" data-i="${i}" title="${npT('Delete chapter', 'Supprimer le chapitre')}" style="padding:1px 4px;font-size:.68rem">🗑️</button>
             </div>
           `).join('')}
         </div>
         <hr style="border:none;border-top:1px solid var(--win-border);margin:4px 0">
-        <div style="font-weight:700;font-size:.82rem">ℹ️ Métadonnées EPUB</div>
-        <input type="text" class="np-ep-t" value="${escHtml(m.title||'')}" placeholder="Titre du livre" style="font-size:.78rem;padding:4px 6px">
-        <input type="text" class="np-ep-a" value="${escHtml(m.author||'')}" placeholder="Auteur" style="font-size:.78rem;padding:4px 6px">
-        <input type="text" class="np-ep-l" value="${escHtml(m.language||'en')}" placeholder="Langue (en, fr)" style="font-size:.78rem;padding:4px 6px">
-        <label style="font-size:.74rem;color:var(--win-muted)">Couverture (JPG/PNG)<input type="file" class="np-ep-cov" accept="image/jpeg,image/png,image/webp" style="width:100%;font-size:.72rem;margin-top:3px"></label>
-        ${state.book.cover_b64 ? `<img src="${state.book.cover_b64}" style="max-width:100%;border-radius:6px;border:1px solid var(--win-border)"><button type="button" class="btn-win sec np-ep-rmcov" style="font-size:.74rem">Retirer couverture</button>` : ''}
+        <div style="font-weight:700;font-size:.82rem">ℹ️ ${npT('EPUB Metadata', 'Métadonnées EPUB')}</div>
+        <input type="text" class="np-ep-t" value="${escHtml(m.title||'')}" placeholder="${npT('Book title', 'Titre du livre')}" style="font-size:.78rem;padding:4px 6px">
+        <input type="text" class="np-ep-a" value="${escHtml(m.author||'')}" placeholder="${npT('Author', 'Auteur')}" style="font-size:.78rem;padding:4px 6px">
+        <input type="text" class="np-ep-l" value="${escHtml(m.language||'en')}" placeholder="${npT('Language (en, fr)', 'Langue (en, fr)')}" style="font-size:.78rem;padding:4px 6px">
+        <label style="font-size:.74rem;color:var(--win-muted)">${npT('Cover image (JPG/PNG)', 'Couverture (JPG/PNG)')}<input type="file" class="np-ep-cov" accept="image/jpeg,image/png,image/webp" style="width:100%;font-size:.72rem;margin-top:3px"></label>
+        ${state.book.cover_b64 ? `<img src="${state.book.cover_b64}" style="max-width:100%;border-radius:6px;border:1px solid var(--win-border)"><button type="button" class="btn-win sec np-ep-rmcov" style="font-size:.74rem">${npT('Remove cover', 'Retirer la couverture')}</button>` : ''}
       `;
       epubSide.querySelector('.np-ep-add').onclick = () => {
         syncChapterFromEditor();
         const n = state.book.chapters.length + 1;
-        state.book.chapters.push({ id: 'chap_' + n, title: 'Chapter ' + n, html: `<h1>Chapter ${n}</h1><p></p>` });
+        const chName = npT('Chapter ', 'Chapitre ') + n;
+        state.book.chapters.push({ id: 'chap_' + n, title: chName, html: `<h1>${chName}</h1><p></p>` });
         state.dirty = true;
         loadChapterToEditor(state.book.chapters.length - 1);
       };
@@ -356,7 +368,7 @@
       plainEl.style.display = newMode === 'text' ? 'block' : 'none';
       richEl.style.display = newMode === 'rich' ? 'block' : 'none';
       fmtBar.style.display = newMode === 'rich' ? 'flex' : 'none';
-      modeBtn.textContent = newMode === 'rich' ? '📝 Texte' : '✨ Riche';
+      modeBtn.textContent = newMode === 'rich' ? ('📝 ' + npT('Text', 'Texte')) : ('✨ ' + npT('Rich', 'Riche'));
       updateStats();
     }
 
@@ -377,7 +389,7 @@
       }
     };
 
-    // Outils texte
+    // Text tools
     meta.bodyEl.querySelector('.np-new').onclick = () => buildNotepadPro('home', '', '', state.epubMode);
     meta.bodyEl.querySelector('.np-wrap').onclick = () => {
       state.wrap = !state.wrap;
@@ -440,7 +452,7 @@
       w.print();
     };
 
-    // Rechercher / Remplacer
+    // Find & Replace
     const findIn = meta.bodyEl.querySelector('.np-find-in');
     const replIn = meta.bodyEl.querySelector('.np-repl-in');
     const caseCb = meta.bodyEl.querySelector('.np-find-case');
@@ -468,7 +480,7 @@
       state.dirty = true; updateStats();
     };
 
-    // Formatage WYSIWYG + Couleurs + Polices + Insertions
+    // Rich formatting + Colors + Fonts + Insertions
     fmtBar.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => {
       restoreSelection();
       document.execCommand(b.dataset.cmd, false, null);
@@ -497,7 +509,7 @@
       state.dirty = true;
     };
 
-    // Insertion Image
+    // Insert Image
     const imgInp = fmtBar.querySelector('.np-ins-img-inp');
     fmtBar.querySelector('.np-ins-img').onclick = () => { saveSelection(); imgInp.click(); };
     imgInp.onchange = (e) => {
@@ -513,10 +525,10 @@
       imgInp.value = '';
     };
 
-    // Insertion Tableau
+    // Insert Table
     fmtBar.querySelector('.np-ins-tbl').onclick = () => {
       saveSelection();
-      const dim = prompt('Dimensions du tableau (lignes x colonnes, ex: 3x3) :', '3x3');
+      const dim = prompt(npT('Table dimensions (rows x cols, e.g. 3x3):', 'Dimensions du tableau (lignes x colonnes, ex : 3x3) :'), '3x3');
       if (!dim) return;
       const m = dim.match(/(\d+)\s*[xX×,]\s*(\d+)/);
       const rows = Math.max(1, Math.min(20, parseInt(m ? m[1] : 3, 10)));
@@ -537,23 +549,23 @@
       state.dirty = true; updateStats();
     };
 
-    // Insertion Lien
+    // Insert Link
     fmtBar.querySelector('.np-ins-link').onclick = () => {
       saveSelection();
-      const url = prompt('URL du lien (ex: https://...) :', 'https://');
+      const url = prompt(npT('Link URL (e.g. https://...):', 'URL du lien (ex : https://...) :'), 'https://');
       if (!url || url === 'https://') return;
       restoreSelection();
       const sel = window.getSelection();
       if (sel && sel.toString().trim()) {
         document.execCommand('createLink', false, url);
       } else {
-        const lbl = prompt('Texte du lien :', url) || url;
+        const lbl = prompt(npT('Link text:', 'Texte du lien :'), url) || url;
         document.execCommand('insertHTML', false, `<a href="${escHtml(url)}" target="_blank" rel="noopener">${escHtml(lbl)}</a>`);
       }
       state.dirty = true; updateStats();
     };
 
-    // Modale "Enregistrer sous" avec explorateur de dossiers + protection anti-écrasement
+    // Save As modal with folder browser + anti-overwrite
     function suggestUniqueFilename(fname, existingSet) {
       const dot = fname.lastIndexOf('.');
       const base = dot > 0 ? fname.slice(0, dot) : fname;
@@ -571,37 +583,35 @@
     function openNotepadProSaveModal(onConfirm) {
       const oldModal = document.getElementById('np-pro-save-modal');
       if (oldModal) oldModal.remove();
-      let modal = null;
-      if (!modal) {
-        modal = document.createElement('div');
-        modal.id = 'np-pro-save-modal';
-        modal.className = 'win-modal-bg';
-        modal.innerHTML = `
-          <div class="win-modal" style="max-width:540px">
-            <h3>💾 ${npT('Save file', 'Enregistrer le fichier')}</h3>
-            <div class="act-row" style="margin-bottom:8px">
-              <select id="np-sm-share" style="flex:1"></select>
-              <button type="button" class="btn-win sec" id="np-sm-up" title="${npT('Parent folder', 'Dossier parent')}">⬆️</button>
-              <button type="button" class="btn-win sec" id="np-sm-mkdir" title="${npT('New folder', 'Nouveau dossier')}">➕ ${npT('Folder', 'Dossier')}</button>
-            </div>
-            <div style="font-size:.8rem;color:var(--win-muted);margin-bottom:6px">
-              ${npT('Location:', 'Emplacement :')} <strong id="np-sm-curpath" style="color:var(--win-text)">/</strong>
-            </div>
-            <div id="np-sm-list" class="np-open-list" style="max-height:220px;margin-bottom:10px"></div>
-            <div style="margin-bottom:8px">
-              <small style="color:var(--win-muted)">${npT('File name', 'Nom du fichier')}</small>
-              <input type="text" id="np-sm-fname" placeholder="note.txt" required>
-            </div>
-            <div id="np-sm-warn" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,0.18);border:1px solid #f59e0b;color:#fcd34d;font-size:.82rem"></div>
-            <div class="act-row" style="justify-content:flex-end">
-              <button type="button" class="btn-win sec" id="np-sm-cancel">${npT('Cancel', 'Annuler')}</button>
-              <button type="button" class="btn-win" id="np-sm-ok">💾 ${npT('Save here', 'Enregistrer ici')}</button>
-            </div>
+
+      const modal = document.createElement('div');
+      modal.id = 'np-pro-save-modal';
+      modal.className = 'win-modal-bg';
+      modal.innerHTML = `
+        <div class="win-modal" style="max-width:540px">
+          <h3>💾 ${npT('Save file', 'Enregistrer le fichier')}</h3>
+          <div class="act-row" style="margin-bottom:8px">
+            <select id="np-sm-share" style="flex:1"></select>
+            <button type="button" class="btn-win sec" id="np-sm-up" title="${npT('Parent folder', 'Dossier parent')}">⬆️</button>
+            <button type="button" class="btn-win sec" id="np-sm-mkdir" title="${npT('New folder', 'Nouveau dossier')}">➕ ${npT('Folder', 'Dossier')}</button>
           </div>
-        `;
-        modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
-        document.body.appendChild(modal);
-      }
+          <div style="font-size:.8rem;color:var(--win-muted);margin-bottom:6px">
+            ${npT('Location:', 'Emplacement :')} <strong id="np-sm-curpath" style="color:var(--win-text)">/</strong>
+          </div>
+          <div id="np-sm-list" class="np-open-list" style="max-height:220px;margin-bottom:10px"></div>
+          <div style="margin-bottom:8px">
+            <small style="color:var(--win-muted)">${npT('File name', 'Nom du fichier')}</small>
+            <input type="text" id="np-sm-fname" placeholder="note.txt" required>
+          </div>
+          <div id="np-sm-warn" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,0.18);border:1px solid #f59e0b;color:#fcd34d;font-size:.82rem"></div>
+          <div class="act-row" style="justify-content:flex-end">
+            <button type="button" class="btn-win sec" id="np-sm-cancel">${npT('Cancel', 'Annuler')}</button>
+            <button type="button" class="btn-win" id="np-sm-ok">💾 ${npT('Save here', 'Enregistrer ici')}</button>
+          </div>
+        </div>
+      `;
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
 
       const selShare = modal.querySelector('#np-sm-share');
       const curPathLbl = modal.querySelector('#np-sm-curpath');
@@ -635,7 +645,7 @@
           const r = await fetch(`/?ajax_list=1&share=${encodeURIComponent(sh)}&path=${encodeURIComponent(dir)}`);
           const j = await r.json();
           if (!j.ok) {
-            listEl.innerHTML = `<div style="padding:10px;color:var(--danger)">${escHtml(j.error || 'Erreur')}</div>`;
+            listEl.innerHTML = `<div style="padding:10px;color:var(--danger)">${escHtml(j.error || npT('Error', 'Erreur'))}</div>`;
             return;
           }
           const entries = j.entries || [];
@@ -661,7 +671,7 @@
             listEl.appendChild(row);
           });
         } catch (e) {
-          listEl.innerHTML = '<div style="padding:10px;color:var(--danger)">Erreur réseau</div>';
+          listEl.innerHTML = `<div style="padding:10px;color:var(--danger)">${npT('Network error', 'Erreur réseau')}</div>`;
         }
       }
 
@@ -673,10 +683,10 @@
         loadDir(browseShare, p.join('/'));
       };
       modal.querySelector('#np-sm-mkdir').onclick = async () => {
-        const dname = prompt('Nom du nouveau dossier :');
+        const dname = prompt(npT('New folder name:', 'Nom du nouveau dossier :'));
         if (!dname || !dname.trim()) return;
         const res = await postExplorerAction({ action: 'ajax_mkdir', share: browseShare, path: browseDir, folder_name: dname.trim() });
-        if (!res.ok) { showAjaxError(res.error || 'Erreur création dossier'); return; }
+        if (!res.ok) { showAjaxError(res.error || npT('Folder creation error', 'Erreur création dossier')); return; }
         loadDir(browseShare, browseDir);
       };
       modal.querySelector('#np-sm-cancel').onclick = () => modal.classList.remove('open');
@@ -691,10 +701,12 @@
         }
         fnameInp.value = fname;
 
-        // Vérification anti-écrasement
         if (existingFiles.has(fname.toLowerCase())) {
           const suggested = suggestUniqueFilename(fname, existingFiles);
-          warnEl.textContent = `⚠️ « ${fname} » existe déjà dans ce dossier (écrasement interdit). Nouveau nom proposé : « ${suggested} ». Cliquez à nouveau sur Enregistrer pour valider.`;
+          warnEl.textContent = npT(
+            `⚠️ "${fname}" already exists here (overwrite blocked). Suggested name: "${suggested}". Click Save again to confirm.`,
+            `⚠️ « ${fname} » existe déjà dans ce dossier (écrasement interdit). Nouveau nom proposé : « ${suggested} ». Cliquez à nouveau sur Enregistrer pour valider.`
+          );
           warnEl.style.display = 'block';
           fnameInp.value = suggested;
           fnameInp.focus();
@@ -724,7 +736,7 @@
           item_rel: targetRel,
           payload: JSON.stringify(state.book)
         });
-        if (!res.ok) { showAjaxError(res.error || 'EPUB save error'); return; }
+        if (!res.ok) { showAjaxError(res.error || npT('EPUB save error', 'Erreur sauvegarde EPUB')); return; }
         state.share = targetShare; state.rel = res.rel; state.name = res.name;
         state.isBoundToFile = true; state.dirty = false;
         pathInp.value = res.rel;
@@ -733,7 +745,7 @@
         draftBar.style.display = 'none';
         autoSaveLbl.textContent = '';
         dlBtn.style.display = 'inline-flex';
-        showToast('EPUB enregistré !', 'ok');
+        showToast(npT('EPUB saved!', 'EPUB enregistré !'), 'ok');
         if (typeof reloadAllExplorerWindows === 'function') reloadAllExplorerWindows();
       } else {
         const content = state.mode === 'rich' ? richEl.innerHTML : plainEl.value;
@@ -743,7 +755,7 @@
           item_rel: targetRel,
           content: content
         });
-        if (!res.ok) { showAjaxError(res.error || 'Save error'); return; }
+        if (!res.ok) { showAjaxError(res.error || npT('Save error', 'Erreur de sauvegarde')); return; }
         state.share = targetShare; state.rel = res.rel || targetRel;
         state.name = res.name || state.rel.split('/').pop();
         state.isBoundToFile = true; state.dirty = false;
@@ -753,7 +765,7 @@
         draftBar.style.display = 'none';
         autoSaveLbl.textContent = '';
         dlBtn.style.display = 'inline-flex';
-        showToast('Fichier enregistré !', 'ok');
+        showToast(npT('File saved!', 'Fichier enregistré !'), 'ok');
         if (typeof reloadAllExplorerWindows === 'function') reloadAllExplorerWindows();
       }
     }
@@ -775,7 +787,7 @@
     };
 
     meta.bodyEl.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveFile(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveFile(false); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); findBar.style.display = 'flex'; findIn.focus(); }
     });
 
@@ -786,11 +798,11 @@
       state.dirty = true;
     });
 
-    // Chargement fichier existant
+    // Load existing file
     if (!isNew) {
       if (isEpub) {
         postExplorerAction({ action: 'ajax_epub_read', share: state.share, item_rel: state.rel }).then(res => {
-          if (!res.ok) { showAjaxError(res.error || 'EPUB open error'); return; }
+          if (!res.ok) { showAjaxError(res.error || npT('EPUB open error', 'Erreur ouverture EPUB')); return; }
           state.book.metadata = res.metadata || state.book.metadata;
           state.book.chapters = (res.chapters && res.chapters.length) ? res.chapters : state.book.chapters;
           state.book.css = res.css || state.book.css;
@@ -800,7 +812,7 @@
         });
       } else {
         postExplorerAction({ action: 'ajax_read_file', share: state.share, item_rel: state.rel }).then(res => {
-          if (!res.ok) { showAjaxError(res.error || 'Read error'); return; }
+          if (!res.ok) { showAjaxError(res.error || npT('Read error', 'Erreur de lecture')); return; }
           plainEl.value = res.content || '';
           updateStats();
           checkExistingDraft();
