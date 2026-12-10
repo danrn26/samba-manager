@@ -6,7 +6,7 @@ if (empty($_SESSION['csrf'])) { $_SESSION['csrf'] = bin2hex(random_bytes(16)); }
 const APP_BASE = '/opt/samba-manager';
 const CFG_FILE = APP_BASE . '/config/mariadb.cnf';
 const TMP_UPLOAD_DIR = APP_BASE . '/tmp';
-const DEFAULT_UI_LANG = 'en';
+const DEFAULT_UI_LANG = '__DEFAULT_LANG_PLACEHOLDER__';
 $app_version = is_file(APP_BASE . '/VERSION') ? trim(file_get_contents(APP_BASE . '/VERSION')) : '3.0.0';
 
 function call_mgr(array $args): array {
@@ -48,87 +48,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
         }
         $login_err = $auth['error'] ?? ($out ?: 'Invalid credentials.');
     }
-}
-
-if (isset($_GET['s'])) {
-    $shToken = trim($_GET['s']);
-    $shErr = '';
-    [$sRc, $sOut] = call_mgr(['--api-share-info', $shToken]);
-    $shInfo = $sRc === 0 ? (json_decode($sOut, true) ?: null) : null;
-    if (!$shInfo) {
-        $shErr = $sOut ?: 'Lien introuvable ou expiré.';
-    } else {
-        $wantDl = ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'public_dl')
-                  || (isset($_GET['dl']) && empty($shInfo['has_password']));
-        if ($wantDl) {
-            $pw = $_POST['share_pass'] ?? '';
-            [$dRc, $dOut] = call_mgr(['--api-share-download', $shToken, $pw]);
-            $meta = $dRc === 0 ? (json_decode($dOut, true) ?: null) : null;
-            if ($meta && !empty($meta['path']) && is_file($meta['path'])) {
-                ignore_user_abort(true);
-                register_shutdown_function(function() use ($meta) {
-                    if (is_file($meta['path'])) @unlink($meta['path']);
-                });
-                header('Content-Type: application/octet-stream');
-                header('Content-Disposition: attachment; filename="' . str_replace(['"', "\r", "\n"], '', $meta['name']) . '"');
-                header('Content-Length: ' . (int)$meta['size']);
-                readfile($meta['path']);
-                exit;
-            }
-            $shErr = $dOut ?: 'Mot de passe incorrect ou erreur de téléchargement.';
-        }
-    }
-    $szBytes = (int)($shInfo['size'] ?? 0);
-    $szStr = $szBytes >= 1073741824 ? round($szBytes/1073741824, 2) . ' Go'
-           : ($szBytes >= 1048576 ? round($szBytes/1048576, 2) . ' Mo'
-           : ($szBytes >= 1024 ? round($szBytes/1024, 1) . ' Ko' : $szBytes . ' o'));
-?>
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Partage de fichier — <?= htmlspecialchars($hostname) ?></title>
-<style>
-* { box-sizing:border-box; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; }
-body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:radial-gradient(circle at 20% 20%, #1e3a8a 0%, #0f172a 48%, #090d16 100%); color:#f3f4f6; }
-.card { width:100%; max-width:430px; padding:30px 26px; border-radius:14px; background:rgba(32,32,32,0.86); backdrop-filter:blur(20px); border:1px solid rgba(255,255,255,0.12); box-shadow:0 24px 60px rgba(0,0,0,0.65); text-align:center; }
-.ico { font-size:2.8rem; margin-bottom:10px; }
-h1 { margin:0 0 6px; font-size:1.2rem; word-break:break-word; }
-.meta { font-size:.84rem; color:#a1a1aa; margin-bottom:18px; }
-input { width:100%; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.16); border-bottom:2px solid #60cdff; color:#fff; padding:10px 12px; border-radius:6px; font-size:.94rem; margin-bottom:14px; }
-button, a.btn { display:inline-block; width:100%; background:#60cdff; color:#000; border:none; padding:11px; border-radius:6px; font-weight:700; font-size:.94rem; cursor:pointer; text-decoration:none; }
-button:hover, a.btn:hover { background:#4cc2ff; }
-.err { background:rgba(239,68,68,.2); border:1px solid #ef4444; color:#fca5a5; padding:10px 12px; border-radius:6px; font-size:.84rem; margin-bottom:14px; }
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="ico"><?= $shInfo ? '📦' : '⛔' ?></div>
-    <?php if (!$shInfo): ?>
-      <h1>Lien indisponible</h1>
-      <div class="err"><?= htmlspecialchars($shErr) ?></div>
-    <?php else: ?>
-      <h1><?= htmlspecialchars($shInfo['file_name']) ?></h1>
-      <div class="meta">
-        Taille : <strong><?= htmlspecialchars($szStr) ?></strong>
-        <?php if (!empty($shInfo['expires_at'])): ?><br>Expire le : <?= htmlspecialchars($shInfo['expires_at']) ?><?php endif; ?>
-      </div>
-      <?php if ($shErr): ?><div class="err"><?= htmlspecialchars($shErr) ?></div><?php endif; ?>
-      <?php if (!empty($shInfo['has_password'])): ?>
-        <form method="post">
-          <input type="hidden" name="action" value="public_dl">
-          <input type="password" name="share_pass" placeholder="Mot de passe du lien" required autofocus>
-          <button type="submit">🔓 Déverrouiller &amp; Télécharger</button>
-        </form>
-      <?php else: ?>
-        <a class="btn" href="?s=<?= urlencode($shToken) ?>&amp;dl=1">⬇️ Télécharger le fichier</a>
-      <?php endif; ?>
-    <?php endif; ?>
-  </div>
-</body>
-</html>
-<?php
-    exit;
 }
 
 if (empty($_SESSION['smb_user'])) {
@@ -440,45 +359,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with($_POST['action'] ??
     } elseif ($act === 'ajax_write_file') {
         $b64 = base64_encode($_POST['content'] ?? '');
         [$rc, $out] = call_mgr(['--api-files-write', $cur_user, $_POST['share'] ?? 'home', $_POST['item_rel'] ?? '', $b64]);
-        if ($rc !== 0) {
-            echo json_encode(['ok' => false, 'error' => $out]);
-        } else {
-            $decoded = json_decode($out, true) ?: [];
-            $decoded['ok'] = true;
-            echo json_encode($decoded);
-        }
-        exit;
-    } elseif ($act === 'ajax_share_create') {
-        [$rc, $out] = call_mgr([
-            '--api-share-create', $cur_user,
-            $_POST['share'] ?? 'home',
-            $_POST['item_rel'] ?? '',
-            (string)(int)($_POST['hours'] ?? 24),
-            $_POST['share_pass'] ?? ''
-        ]);
-        if ($rc !== 0) {
-            echo json_encode(['ok' => false, 'error' => $out]);
-        } else {
-            $decoded = json_decode($out, true) ?: [];
-            $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? ($ip_addr . ':8088');
-            $decoded['url'] = $scheme . '://' . $host . '/?s=' . ($decoded['token'] ?? '');
-            $decoded['ok'] = true;
-            echo json_encode($decoded);
-        }
-        exit;
-    } elseif ($act === 'ajax_epub_read') {
-        [$rc, $out] = call_mgr(['--api-epub-read', $cur_user, $_POST['share'] ?? 'home', $_POST['item_rel'] ?? '']);
-        if ($rc !== 0) {
-            echo json_encode(['ok' => false, 'error' => $out]);
-        } else {
-            $decoded = json_decode($out, true) ?: [];
-            $decoded['ok'] = true;
-            echo json_encode($decoded);
-        }
-        exit;
-    } elseif ($act === 'ajax_epub_save') {
-        [$rc, $out] = call_mgr(['--api-epub-save', $cur_user, $_POST['share'] ?? 'home', $_POST['item_rel'] ?? '', $_POST['payload'] ?? '{}']);
         if ($rc !== 0) {
             echo json_encode(['ok' => false, 'error' => $out]);
         } else {
@@ -1627,7 +1507,6 @@ button.active-toggle { outline:2px solid var(--win-accent); }
   <button type="button" id="ctx-notepad" class="ctx-item" onclick="triggerOpenNotepadSelected()" style="display:none">📝 <span data-i18n="ctx_notepad">Ouvrir dans le Bloc-notes</span></button>
   <button type="button" id="ctx-newtab" class="ctx-item" onclick="triggerOpenNewTabSelected()">🗂️ <span data-i18n="ctx_newtab">Ouvrir dans un nouvel onglet</span></button>
   <button type="button" id="ctx-newwin" class="ctx-item" onclick="triggerOpenNewWindowSelected()">🪟 <span data-i18n="ctx_newwin">Ouvrir dans une nouvelle fenêtre</span></button>
-  <button type="button" id="ctx-share-link" class="ctx-item" onclick="triggerShareLinkSelected()" style="display:none">🔗 <span data-i18n="ctx_share_link">Partager (lien temporaire)</span></button>
   <button type="button" id="ctx-desktop-sc" class="ctx-item" onclick="triggerCreateDesktopShortcutSelected()">🔗 <span data-i18n="ctx_shortcut">Envoyer sur le Bureau (raccourci)</span></button>
   <button type="button" id="ctx-pin" class="ctx-item" onclick="triggerPinSelected()">📌 Quick Access</button>
   <div class="ctx-sep"></div>
@@ -1655,41 +1534,6 @@ button.active-toggle { outline:2px solid var(--win-accent); }
       <div class="act-row" style="justify-content:flex-end">
         <button type="button" class="btn-win sec" onclick="closeModal('modal-mkdir')" data-i18n="btn_cancel">Annuler</button>
         <button type="submit" class="btn-win" data-i18n="btn_create_plain">Créer</button>
-      </div>
-    </form>
-  </div>
-</div>
-
-<div id="modal-share-link" class="win-modal-bg" onclick="if(event.target===this) closeModal('modal-share-link')">
-  <div class="win-modal" style="max-width:460px">
-    <h3>🔗 <span data-i18n="ctx_share_link">Partager (lien temporaire)</span></h3>
-    <form onsubmit="submitShareLink(event)" class="act-stack">
-      <input id="share-item-rel" type="hidden" value="">
-      <div style="font-size:.86rem;margin-bottom:4px"><strong id="share-item-name"></strong></div>
-      <div>
-        <small style="color:var(--win-muted)" data-i18n="sh_exp">Expiration</small>
-        <select id="share-hours">
-          <option value="1">1 heure / 1 hour</option>
-          <option value="24" selected>24 heures / 24 hours</option>
-          <option value="168">7 jours / 7 days</option>
-          <option value="720">30 jours / 30 days</option>
-          <option value="0">Sans expiration / Never</option>
-        </select>
-      </div>
-      <div>
-        <small style="color:var(--win-muted)" data-i18n="sh_pass">Mot de passe (optionnel)</small>
-        <input id="share-pass" type="password" placeholder="Laisser vide = accès libre">
-      </div>
-      <div id="share-result-box" style="display:none;margin-top:8px;padding:10px;border-radius:8px;background:var(--win-bg);border:1px solid var(--ok)">
-        <small style="color:var(--ok);font-weight:600" data-i18n="sh_ready">Lien prêt à partager :</small>
-        <div class="act-row" style="margin-top:6px">
-          <input id="share-url-out" type="text" readonly style="flex:1;font-family:monospace;font-size:.8rem">
-          <button type="button" class="btn-win" onclick="copyGeneratedShareLink()" data-i18n="cmd_copy">Copier</button>
-        </div>
-      </div>
-      <div class="act-row" style="justify-content:flex-end;margin-top:10px">
-        <button type="button" class="btn-win sec" onclick="closeModal('modal-share-link')" data-i18n="btn_close">Fermer</button>
-        <button type="submit" class="btn-win" data-i18n="sh_gen">Générer le lien</button>
       </div>
     </form>
   </div>
@@ -1866,31 +1710,6 @@ const I18N = {
     ctx_newtab: 'Ouvrir dans un nouvel onglet',
     ctx_newwin: 'Ouvrir dans une nouvelle fenêtre',
     ctx_shortcut: 'Envoyer sur le Bureau (raccourci)',
-    ctx_share_link: 'Partager (lien temporaire)',
-    epub_studio: 'EPUB Studio',
-    epub_new: 'Nouveau livre',
-    epub_save: 'Enregistrer',
-    epub_download: 'Télécharger',
-    epub_chapters: 'Chapitres',
-    epub_meta: 'Métadonnées',
-    epub_css: 'Style CSS',
-    epub_add_ch: '+ Chapitre',
-    epub_title: 'Titre du livre',
-    epub_author: 'Auteur',
-    epub_lang: 'Langue (ex: en, fr)',
-    epub_pub: 'Éditeur',
-    epub_desc: 'Description / Résumé',
-    epub_cover: 'Couverture (JPG/PNG)',
-    epub_rm_cover: 'Retirer la couverture',
-    epub_saved: 'EPUB enregistré avec succès !',
-    epub_words: 'mots',
-    epub_chars: 'caractères',
-    epub_html_mode: 'Code HTML',
-    epub_vis_mode: 'Mode Visuel',
-    sh_exp: 'Expiration',
-    sh_pass: 'Mot de passe (optionnel)',
-    sh_ready: 'Lien prêt à partager :',
-    sh_gen: 'Générer le lien',
     ctx_refresh: 'Actualiser',
     dir_type: 'Dossier de fichiers',
     file_type: 'Fichier',
@@ -2046,31 +1865,6 @@ const I18N = {
     ctx_newtab: 'Open in new tab',
     ctx_newwin: 'Open in new window',
     ctx_shortcut: 'Send to Desktop (shortcut)',
-    ctx_share_link: 'Share (temporary link)',
-    epub_studio: 'EPUB Studio',
-    epub_new: 'New Book',
-    epub_save: 'Save',
-    epub_download: 'Download',
-    epub_chapters: 'Chapters',
-    epub_meta: 'Metadata',
-    epub_css: 'CSS Style',
-    epub_add_ch: '+ Chapter',
-    epub_title: 'Book Title',
-    epub_author: 'Author',
-    epub_lang: 'Language (e.g. en, fr)',
-    epub_pub: 'Publisher',
-    epub_desc: 'Description / Summary',
-    epub_cover: 'Cover Image (JPG/PNG)',
-    epub_rm_cover: 'Remove Cover',
-    epub_saved: 'EPUB saved successfully!',
-    epub_words: 'words',
-    epub_chars: 'chars',
-    epub_html_mode: 'HTML Source',
-    epub_vis_mode: 'Visual Mode',
-    sh_exp: 'Expiration',
-    sh_pass: 'Password (optional)',
-    sh_ready: 'Link ready to share:',
-    sh_gen: 'Generate link',
     ctx_refresh: 'Refresh',
     dir_type: 'File folder',
     file_type: 'File',
@@ -2462,8 +2256,6 @@ function renderDesktopShortcuts() {
         openExplorerWindow(sc.share, sc.rel, sc.name);
       } else if (isTxtFile(sc.name)) {
         openNotepadWithFile(sc.share, sc.rel, sc.name);
-      } else if (isEpubFile(sc.name)) {
-        openEpubEditor(sc.share, sc.rel, sc.name);
       } else if (isPreviewable(sc.name)) {
         openViewerWindow(sc.share, sc.rel, sc.name);
       } else {
@@ -2655,341 +2447,2486 @@ function openSettingsWindow() {
 function isTxtFile(name) {
   return /\.txt$/i.test(String(name || ''));
 }
-function isEpubFile(name) {
-  return /\.epub$/i.test(String(name || ''));
+const IMG_EXTS = new Set(['jpg','jpeg','png','gif','webp','svg','bmp']);
+function isPreviewable(name) {
+  const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+  return ext === 'pdf' || IMG_EXTS.has(ext);
 }
+function openViewerWindow(share, rel, name) {
+  const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+  const isPdf = ext === 'pdf';
+  const urlInline = `/?share=${encodeURIComponent(share)}&download_file=${encodeURIComponent(rel)}&inline=1`;
+  const urlDl = `/?share=${encodeURIComponent(share)}&download_file=${encodeURIComponent(rel)}`;
 
-async 
-
-
-
-function isEpubFile(name) {
-  return /\.epub$/i.test(String(name || ''));
-}
-
-async function openEpubEditor(share = 'home', rel = '', name = '') {
-  const isNew = !rel;
-  const winKey = isNew ? ('epub_new_' + Date.now()) : ('epub_' + share + '::' + rel);
   const meta = createOSWindow({
-    title: isNew ? t('epub_studio') : (t('epub_studio') + ' — ' + name),
-    icon: '📖',
-    width: 1120,
-    height: 700,
-    type: 'epub',
-    singletonKey: winKey
+    title: name,
+    icon: isPdf ? '📕' : '🖼️',
+    width: 920,
+    height: 650,
+    type: 'viewer',
+    singletonKey: 'view_' + share + '::' + rel
   });
   if (meta.bodyEl.hasChildNodes()) return meta;
 
-  let book = {
-    share: share || 'home',
-    rel: rel || '',
-    name: name || 'my-book.epub',
-    metadata: { title: 'Untitled Book', author: CUR_USER || '', language: CUR_LANG || 'en', publisher: '', description: '' },
-    chapters: [{ id: 'chap_1', title: 'Chapter 1', html: '<h1>Chapter 1</h1><p>Start writing your story here...</p>' }],
-    css: 'body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; }\nh1, h2, h3 { font-family: sans-serif; }\np { text-indent: 1.2em; margin: 0.4em 0; }\nblockquote { margin: 1em 2em; font-style: italic; }',
-    cover_b64: ''
+  let zoom = 100;
+  meta.bodyEl.innerHTML = `
+    <div class="np-toolbar">
+      <div class="win-cmd-group">
+        <strong style="font-size:.84rem;padding:0 6px">${escHtml(name)}</strong>
+      </div>
+      <div class="win-cmd-group">
+        ${isPdf ? '' : `
+          <button type="button" class="cmd-btn vw-zout">➖</button>
+          <span class="vw-zlbl" style="font-size:.8rem;min-width:44px;text-align:center">100%</span>
+          <button type="button" class="cmd-btn vw-zin">➕</button>
+          <button type="button" class="cmd-btn vw-zfit">1:1</button>
+          <div class="cmd-sep"></div>
+        `}
+        <a class="cmd-btn" href="${urlInline}" target="_blank" rel="noopener">↗️</a>
+        <a class="cmd-btn primary" href="${urlDl}">⬇️</a>
+      </div>
+    </div>
+    <div class="vw-stage" style="flex:1;min-height:0;overflow:auto;background:#111;display:flex;align-items:center;justify-content:center">
+      ${isPdf
+        ? `<iframe src="${urlInline}" style="width:100%;height:100%;border:none;background:#fff"></iframe>`
+        : `<img class="vw-img" src="${urlInline}" alt="${escHtml(name)}" style="max-width:100%;max-height:100%;object-fit:contain;transition:transform .12s">`
+      }
+    </div>
+  `;
+
+  if (!isPdf) {
+    const img = meta.bodyEl.querySelector('.vw-img');
+    const lbl = meta.bodyEl.querySelector('.vw-zlbl');
+    const applyZoom = () => {
+      lbl.textContent = zoom + '%';
+      img.style.transform = `scale(${zoom / 100})`;
+    };
+    meta.bodyEl.querySelector('.vw-zin').onclick = () => { zoom = Math.min(400, zoom + 25); applyZoom(); };
+    meta.bodyEl.querySelector('.vw-zout').onclick = () => { zoom = Math.max(25, zoom - 25); applyZoom(); };
+    meta.bodyEl.querySelector('.vw-zfit').onclick = () => { zoom = 100; applyZoom(); };
+  }
+  return meta;
+}
+function isTextEditable(name) {
+  const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+  return TEXT_EXTS.has(ext);
+}
+
+function showToast(msg, kind = 'ok') {
+  const el = document.getElementById('ajax-flash');
+  el.className = 'desktop-toast ' + kind;
+  el.textContent = (kind === 'ok' ? '✅ ' : '❌ ') + msg;
+  el.style.display = 'block';
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.style.display = 'none'; }, 4500);
+}
+
+/* ==================== NOTEPAD (FULL-FEATURED) ==================== */
+let npOpenCurShare = 'home';
+let npOpenCurPath = '';
+
+function openNotepadWindow(fileInfo = null) {
+  const singleton = fileInfo ? ('np_' + fileInfo.share + '::' + fileInfo.rel) : null;
+  const initTitle = fileInfo ? fileInfo.name : t('np_untitled');
+  const meta = createOSWindow({
+    title: `${t('desk_notepad')} — ${initTitle}`,
+    icon: '📝',
+    width: 860,
+    height: 590,
+    type: 'notepad',
+    singletonKey: singleton
+  });
+  if (meta.bodyEl.hasChildNodes()) {
+    if (fileInfo && meta.npState) meta.npState.loadContent(fileInfo);
+    return meta;
+  }
+
+  const tpl = document.getElementById('tpl-notepad-body');
+  meta.bodyEl.appendChild(tpl.content.cloneNode(true));
+  applyTranslations(meta.el);
+
+  const b = meta.bodyEl;
+  const editor = b.querySelector('.np-editor');
+  const gutter = b.querySelector('.np-gutter');
+  const pathLbl = b.querySelector('.np-path-lbl');
+  const statsLbl = b.querySelector('.np-stats-lbl');
+  const findBar = b.querySelector('.np-findbar');
+  const findInp = b.querySelector('.np-find-inp');
+  const replInp = b.querySelector('.np-repl-inp');
+  const chkCase = b.querySelector('.np-find-case');
+  const chkRegex = b.querySelector('.np-find-regex');
+  const matchCnt = b.querySelector('.np-match-cnt');
+
+  const st = {
+    share: fileInfo ? fileInfo.share : null,
+    shareLabel: fileInfo ? (fileInfo.share_label || fileInfo.share) : '',
+    rel: fileInfo ? fileInfo.rel : null,
+    name: initTitle,
+    dirty: false,
+    fontSize: 14,
+    wrap: true,
+    showNums: true,
+    history: [''],
+    histIdx: 0
   };
 
-  if (!isNew) {
-    meta.bodyEl.innerHTML = '<div style="padding:24px;color:var(--win-muted)">⏳ Loading EPUB...</div>';
-    const res = await postExplorerAction({ action: 'ajax_epub_read', share, item_rel: rel });
-    if (!res.ok) {
-      showAjaxError(res.error || 'Failed to open EPUB');
-      meta.close();
-      return meta;
+  const pushHistory = () => {
+    if (st.history[st.histIdx] === editor.value) return;
+    st.history = st.history.slice(0, st.histIdx + 1);
+    st.history.push(editor.value);
+    if (st.history.length > 80) st.history.shift();
+    st.histIdx = st.history.length - 1;
+  };
+
+  const updateGutter = () => {
+    const lines = editor.value.split('\n').length;
+    let out = '';
+    for (let i = 1; i <= lines; i++) out += i + '\n';
+    gutter.textContent = out;
+    gutter.scrollTop = editor.scrollTop;
+  };
+
+  const updateTitleAndStatus = () => {
+    const mark = st.dirty ? ' •' : '';
+    meta.titleEl.textContent = `${t('desk_notepad')} — ${st.name}${mark}`;
+    meta.taskLabelEl.textContent = `${st.name}${mark}`;
+    pathLbl.textContent = st.rel ? `${st.shareLabel || st.share} / ${st.rel}${mark}` : `${t('np_untitled')}${mark}`;
+
+    const txt = editor.value;
+    const pos = editor.selectionStart || 0;
+    const selLen = Math.abs((editor.selectionEnd || 0) - pos);
+    const before = txt.slice(0, pos);
+    const curLine = before.split('\n').length;
+    const curCol = pos - before.lastIndexOf('\n');
+    const totalLines = txt ? txt.split('\n').length : 1;
+    const words = txt.trim() ? txt.trim().split(/\s+/).length : 0;
+    const selPart = selLen > 0 ? ` (${selLen} sel)` : '';
+    statsLbl.textContent = `Ln ${curLine}/${totalLines}, Col ${curCol}${selPart} | ${words} mots | ${txt.length} car. | UTF-8`;
+    updateGutter();
+  };
+
+  const buildFindRegex = (global = true) => {
+    const q = findInp.value;
+    if (!q) return null;
+    const flags = (global ? 'g' : '') + (chkCase.checked ? '' : 'i');
+    try {
+      return new RegExp(chkRegex.checked ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+    } catch (e) {
+      return null;
     }
-    book.name = res.name || name;
-    book.rel = res.rel || rel;
-    book.metadata = res.metadata || book.metadata;
-    book.chapters = (res.chapters && res.chapters.length) ? res.chapters : book.chapters;
-    book.css = res.css || book.css;
-    book.cover_b64 = res.cover_b64 || '';
-  }
+  };
 
-  let curCh = 0;
-  let htmlMode = false;
-  let activeSide = 'chapters';
+  const getAllMatches = () => {
+    const re = buildFindRegex(true);
+    if (!re) { matchCnt.textContent = ''; return []; }
+    const res = [];
+    let m;
+    while ((m = re.exec(editor.value)) !== null) {
+      if (m[0].length === 0) { re.lastIndex++; continue; }
+      res.push([m.index, m.index + m[0].length]);
+      if (res.length > 5000) break;
+    }
+    matchCnt.textContent = res.length ? `${res.length}` : '0';
+    return res;
+  };
 
-  meta.bodyEl.innerHTML =
-    '<div style="display:flex;flex-direction:column;height:100%;background:var(--win-bg);color:var(--win-text)">' +
-      '<div class="np-toolbar" style="flex-wrap:wrap;gap:6px">' +
-        '<div class="win-cmd-group">' +
-          '<button type="button" class="cmd-btn ep-new">📄 ' + escHtml(t('epub_new')) + '</button>' +
-          '<input type="text" class="ep-path-inp" value="' + escHtml(book.rel || book.name) + '" placeholder="book.epub" style="width:190px;padding:4px 8px;font-size:.8rem;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">' +
-          '<button type="button" class="cmd-btn primary ep-save">💾 ' + escHtml(t('epub_save')) + '</button>' +
-          '<button type="button" class="cmd-btn ep-dl" ' + (isNew ? 'style="display:none"' : '') + '>⬇️ ' + escHtml(t('epub_download')) + '</button>' +
-        '</div>' +
-        '<div class="win-cmd-group" style="margin-left:auto">' +
-          '<button type="button" class="cmd-btn ep-toggle-html">&lt;/&gt; ' + escHtml(t('epub_html_mode')) + '</button>' +
-        '</div>' +
-      '</div>' +
-      '<div style="display:flex;flex:1;min-height:0">' +
-        '<div style="width:260px;flex-shrink:0;border-right:1px solid var(--win-border);display:flex;flex-direction:column;background:var(--win-surface)">' +
-          '<div style="display:flex;border-bottom:1px solid var(--win-border)">' +
-            '<button type="button" class="cmd-btn ep-stab" data-t="chapters" style="flex:1;border-radius:0;font-size:.76rem">📑 ' + escHtml(t('epub_chapters')) + '</button>' +
-            '<button type="button" class="cmd-btn ep-stab" data-t="meta" style="flex:1;border-radius:0;font-size:.76rem">ℹ️ ' + escHtml(t('epub_meta')) + '</button>' +
-            '<button type="button" class="cmd-btn ep-stab" data-t="css" style="flex:1;border-radius:0;font-size:.76rem">🎨 CSS</button>' +
-          '</div>' +
-          '<div class="ep-side-body" style="flex:1;overflow-y:auto;padding:10px"></div>' +
-        '</div>' +
-        '<div style="flex:1;display:flex;flex-direction:column;min-width:0">' +
-          '<div class="ep-fmt-bar" style="display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px;border-bottom:1px solid var(--win-border);background:var(--win-surface)">' +
-            '<button type="button" class="cmd-btn" data-cmd="bold"><b>B</b></button>' +
-            '<button type="button" class="cmd-btn" data-cmd="italic"><i>I</i></button>' +
-            '<button type="button" class="cmd-btn" data-cmd="underline"><u>U</u></button>' +
-            '<div class="cmd-sep"></div>' +
-            '<button type="button" class="cmd-btn" data-blk="H1">H1</button>' +
-            '<button type="button" class="cmd-btn" data-blk="H2">H2</button>' +
-            '<button type="button" class="cmd-btn" data-blk="H3">H3</button>' +
-            '<button type="button" class="cmd-btn" data-blk="P">P</button>' +
-            '<button type="button" class="cmd-btn" data-blk="BLOCKQUOTE">❝</button>' +
-            '<div class="cmd-sep"></div>' +
-            '<button type="button" class="cmd-btn" data-cmd="insertUnorderedList">• List</button>' +
-            '<button type="button" class="cmd-btn" data-cmd="insertOrderedList">1. List</button>' +
-            '<button type="button" class="cmd-btn" data-cmd="justifyLeft">⬅</button>' +
-            '<button type="button" class="cmd-btn" data-cmd="justifyCenter">⬌</button>' +
-            '<button type="button" class="cmd-btn" data-cmd="justifyRight">➡</button>' +
-            '<button type="button" class="cmd-btn" data-cmd="justifyFull">☰</button>' +
-            '<button type="button" class="cmd-btn" data-cmd="insertHorizontalRule">―</button>' +
-            '<button type="button" class="cmd-btn" data-cmd="removeFormat">🧹</button>' +
-          '</div>' +
-          '<div style="padding:6px 12px;border-bottom:1px solid var(--win-border);display:flex;align-items:center;gap:8px;background:var(--win-bg)">' +
-            '<small style="color:var(--win-muted)">' + escHtml(t('epub_chapters')) + ':</small>' +
-            '<input type="text" class="ep-ch-title" style="flex:1;padding:4px 8px;font-weight:600;background:var(--win-surface);color:var(--win-text);border:1px solid var(--win-border);border-radius:4px">' +
-          '</div>' +
-          '<div class="ep-wysiwyg" contenteditable="true" style="flex:1;overflow-y:auto;padding:24px 36px;background:#faf9f6;color:#1a1a1a;font-family:Georgia,serif;font-size:1.05rem;line-height:1.7;outline:none"></div>' +
-          '<textarea class="ep-raw-html" style="display:none;flex:1;padding:14px;font-family:monospace;font-size:.86rem;background:#111;color:#e5e7eb;border:none;resize:none;outline:none"></textarea>' +
-          '<div class="ep-status" style="padding:4px 12px;font-size:.76rem;color:var(--win-muted);border-top:1px solid var(--win-border);display:flex;justify-content:space-between;background:var(--win-surface)">' +
-            '<span class="ep-wc">0 ' + escHtml(t('epub_words')) + '</span>' +
-            '<span class="ep-st-msg">EPUB 3</span>' +
-          '</div>' +
-        '</div>' +
-      '</div>' +
-    '</div>';
-
-  const sideBody = meta.bodyEl.querySelector('.ep-side-body');
-  const wysiwyg = meta.bodyEl.querySelector('.ep-wysiwyg');
-  const rawHtml = meta.bodyEl.querySelector('.ep-raw-html');
-  const chTitleInp = meta.bodyEl.querySelector('.ep-ch-title');
-  const pathInp = meta.bodyEl.querySelector('.ep-path-inp');
-  const wcEl = meta.bodyEl.querySelector('.ep-wc');
-  const dlBtn = meta.bodyEl.querySelector('.ep-dl');
-  const toggleBtn = meta.bodyEl.querySelector('.ep-toggle-html');
-
-  function syncCurrentChapter() {
-    if (!book.chapters[curCh]) return;
-    book.chapters[curCh].title = chTitleInp.value.trim() || ('Chapter ' + (curCh + 1));
-    book.chapters[curCh].html = htmlMode ? rawHtml.value : wysiwyg.innerHTML;
-  }
-
-  function updateWordCount() {
-    const txt = (htmlMode ? rawHtml.value.replace(/<[^>]+>/g, ' ') : (wysiwyg.innerText || '')).trim();
-    const words = txt ? txt.split(/\s+/).length : 0;
-    wcEl.textContent = words + ' ' + t('epub_words') + ' · ' + txt.length + ' ' + t('epub_chars');
-  }
-
-  function loadChapter(idx) {
-    curCh = Math.max(0, Math.min(book.chapters.length - 1, idx));
-    const ch = book.chapters[curCh];
-    chTitleInp.value = ch.title || '';
-    wysiwyg.innerHTML = ch.html || '';
-    rawHtml.value = ch.html || '';
-    updateWordCount();
-    if (activeSide === 'chapters') renderSidebar();
-  }
-
-  function renderSidebar() {
-    meta.bodyEl.querySelectorAll('.ep-stab').forEach(b => {
-      b.style.borderBottom = b.dataset.t === activeSide ? '2px solid var(--win-accent)' : 'none';
-    });
-    if (activeSide === 'chapters') {
-      sideBody.innerHTML =
-        '<button type="button" class="btn-win ep-add-ch" style="width:100%;margin-bottom:8px">' + escHtml(t('epub_add_ch')) + '</button>' +
-        '<div class="ep-ch-list" style="display:flex;flex-direction:column;gap:4px">' +
-          book.chapters.map((c, i) =>
-            '<div class="ep-ch-row" data-i="' + i + '" style="display:flex;align-items:center;gap:4px;padding:6px 8px;border-radius:6px;cursor:pointer;background:' + (i===curCh?'rgba(96,205,255,0.18)':'transparent') + ';border:1px solid ' + (i===curCh?'var(--win-accent)':'var(--win-border)') + '">' +
-              '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.82rem">' + (i+1) + '. ' + escHtml(c.title) + '</span>' +
-              '<button type="button" class="cmd-btn ep-up" data-i="' + i + '" style="padding:2px 4px;font-size:.7rem">↑</button>' +
-              '<button type="button" class="cmd-btn ep-dn" data-i="' + i + '" style="padding:2px 4px;font-size:.7rem">↓</button>' +
-              '<button type="button" class="cmd-btn ep-rm" data-i="' + i + '" style="padding:2px 4px;font-size:.7rem">🗑️</button>' +
-            '</div>'
-          ).join('') +
-        '</div>';
-      sideBody.querySelector('.ep-add-ch').onclick = () => {
-        syncCurrentChapter();
-        const n = book.chapters.length + 1;
-        book.chapters.push({ id: 'chap_' + n, title: 'Chapter ' + n, html: '<h1>Chapter ' + n + '</h1><p></p>' });
-        loadChapter(book.chapters.length - 1);
-      };
-      sideBody.querySelectorAll('.ep-ch-row').forEach(row => {
-        row.onclick = (e) => {
-          if (e.target.closest('button')) return;
-          syncCurrentChapter();
-          loadChapter(parseInt(row.dataset.i, 10));
-        };
-      });
-      sideBody.querySelectorAll('.ep-up').forEach(b => b.onclick = () => {
-        syncCurrentChapter();
-        const i = parseInt(b.dataset.i, 10);
-        if (i > 0) { [book.chapters[i-1], book.chapters[i]] = [book.chapters[i], book.chapters[i-1]]; loadChapter(i-1); }
-      });
-      sideBody.querySelectorAll('.ep-dn').forEach(b => b.onclick = () => {
-        syncCurrentChapter();
-        const i = parseInt(b.dataset.i, 10);
-        if (i < book.chapters.length - 1) { [book.chapters[i+1], book.chapters[i]] = [book.chapters[i], book.chapters[i+1]]; loadChapter(i+1); }
-      });
-      sideBody.querySelectorAll('.ep-rm').forEach(b => b.onclick = () => {
-        if (book.chapters.length <= 1) return;
-        syncCurrentChapter();
-        const i = parseInt(b.dataset.i, 10);
-        book.chapters.splice(i, 1);
-        loadChapter(Math.min(curCh, book.chapters.length - 1));
-      });
-    } else if (activeSide === 'meta') {
-      sideBody.innerHTML =
-        '<div class="act-stack" style="gap:8px;font-size:.8rem">' +
-          '<label>' + escHtml(t('epub_title')) + '<input type="text" class="ep-m-title" value="' + escHtml(book.metadata.title || '') + '"></label>' +
-          '<label>' + escHtml(t('epub_author')) + '<input type="text" class="ep-m-author" value="' + escHtml(book.metadata.author || '') + '"></label>' +
-          '<label>' + escHtml(t('epub_lang')) + '<input type="text" class="ep-m-lang" value="' + escHtml(book.metadata.language || 'en') + '"></label>' +
-          '<label>' + escHtml(t('epub_pub')) + '<input type="text" class="ep-m-pub" value="' + escHtml(book.metadata.publisher || '') + '"></label>' +
-          '<label>' + escHtml(t('epub_desc')) + '<textarea class="ep-m-desc" rows="3">' + escHtml(book.metadata.description || '') + '</textarea></label>' +
-          '<label>' + escHtml(t('epub_cover')) + '<input type="file" class="ep-m-cov" accept="image/jpeg,image/png,image/webp"></label>' +
-          (book.cover_b64 ? ('<img src="' + book.cover_b64 + '" style="max-width:100%;border-radius:6px;border:1px solid var(--win-border)"><button type="button" class="btn-win sec ep-rm-cov">' + escHtml(t('epub_rm_cover')) + '</button>') : '') +
-        '</div>';
-      sideBody.querySelector('.ep-m-title').oninput = e => book.metadata.title = e.target.value;
-      sideBody.querySelector('.ep-m-author').oninput = e => book.metadata.author = e.target.value;
-      sideBody.querySelector('.ep-m-lang').oninput = e => book.metadata.language = e.target.value;
-      sideBody.querySelector('.ep-m-pub').oninput = e => book.metadata.publisher = e.target.value;
-      sideBody.querySelector('.ep-m-desc').oninput = e => book.metadata.description = e.target.value;
-      sideBody.querySelector('.ep-m-cov').onchange = e => {
-        const f = e.target.files[0];
-        if (!f) return;
-        const rd = new FileReader();
-        rd.onload = () => { book.cover_b64 = rd.result; renderSidebar(); };
-        rd.readAsDataURL(f);
-      };
-      const rmCov = sideBody.querySelector('.ep-rm-cov');
-      if (rmCov) rmCov.onclick = () => { book.cover_b64 = ''; renderSidebar(); };
+  const findStep = (dir = 1) => {
+    const matches = getAllMatches();
+    if (!matches.length) return;
+    const curPos = dir > 0 ? editor.selectionEnd : editor.selectionStart;
+    let chosenIdx = -1;
+    if (dir > 0) {
+      chosenIdx = matches.findIndex(([s]) => s >= curPos);
+      if (chosenIdx === -1) chosenIdx = 0;
     } else {
-      sideBody.innerHTML = '<textarea class="ep-css-ed" style="width:100%;height:100%;min-height:420px;font-family:monospace;font-size:.78rem;background:var(--win-bg);color:var(--win-text);border:1px solid var(--win-border);border-radius:6px;padding:8px">' + escHtml(book.css) + '</textarea>';
-      sideBody.querySelector('.ep-css-ed').oninput = e => book.css = e.target.value;
+      for (let i = matches.length - 1; i >= 0; i--) {
+        if (matches[i][1] <= curPos) { chosenIdx = i; break; }
+      }
+      if (chosenIdx === -1) chosenIdx = matches.length - 1;
     }
-  }
-
-  meta.bodyEl.querySelectorAll('.ep-stab').forEach(b => b.onclick = () => {
-    activeSide = b.dataset.t;
-    renderSidebar();
-  });
-
-  meta.bodyEl.querySelectorAll('.ep-fmt-bar [data-cmd]').forEach(b => b.onclick = () => {
-    if (htmlMode) return;
-    wysiwyg.focus();
-    document.execCommand(b.dataset.cmd, false, null);
-    updateWordCount();
-  });
-  meta.bodyEl.querySelectorAll('.ep-fmt-bar [data-blk]').forEach(b => b.onclick = () => {
-    if (htmlMode) return;
-    wysiwyg.focus();
-    document.execCommand('formatBlock', false, b.dataset.blk);
-    updateWordCount();
-  });
-
-  toggleBtn.onclick = () => {
-    syncCurrentChapter();
-    htmlMode = !htmlMode;
-    wysiwyg.style.display = htmlMode ? 'none' : 'block';
-    rawHtml.style.display = htmlMode ? 'block' : 'none';
-    if (htmlMode) rawHtml.value = book.chapters[curCh].html;
-    else wysiwyg.innerHTML = book.chapters[curCh].html;
-    toggleBtn.textContent = htmlMode ? ('👁️ ' + t('epub_vis_mode')) : ('</> ' + t('epub_html_mode'));
-    updateWordCount();
+    const [s, e] = matches[chosenIdx];
+    matchCnt.textContent = `${chosenIdx + 1}/${matches.length}`;
+    editor.focus();
+    editor.setSelectionRange(s, e);
+    updateTitleAndStatus();
   };
 
-  wysiwyg.addEventListener('input', updateWordCount);
-  rawHtml.addEventListener('input', updateWordCount);
-  chTitleInp.addEventListener('input', () => {
-    if (book.chapters[curCh]) book.chapters[curCh].title = chTitleInp.value;
-    if (activeSide === 'chapters') {
-      const span = sideBody.querySelector('.ep-ch-row[data-i="' + curCh + '"] span');
-      if (span) span.textContent = (curCh + 1) + '. ' + chTitleInp.value;
-    }
-  });
-
-  meta.bodyEl.querySelector('.ep-new').onclick = () => openEpubEditor('home', '', '');
-  dlBtn.onclick = () => {
-    if (book.rel) window.location.href = '/?share=' + encodeURIComponent(book.share) + '&download_file=' + encodeURIComponent(book.rel);
+  st.loadContent = (info) => {
+    st.share = info.share;
+    st.shareLabel = info.share_label || info.share;
+    st.rel = info.rel;
+    st.name = info.name;
+    st.dirty = false;
+    editor.value = info.content ?? '';
+    st.history = [editor.value];
+    st.histIdx = 0;
+    updateTitleAndStatus();
   };
 
-  meta.bodyEl.querySelector('.ep-save').onclick = async () => {
-    syncCurrentChapter();
-    let targetRel = pathInp.value.trim() || 'my-book.epub';
-    if (!targetRel.toLowerCase().endsWith('.epub')) targetRel += '.epub';
-    const payload = JSON.stringify({
-      metadata: book.metadata,
-      chapters: book.chapters,
-      css: book.css,
-      cover_b64: book.cover_b64
-    });
+  st.saveCurrent = async () => {
+    if (!st.share || !st.rel) {
+      openNotepadSaveAsModal(meta);
+      return;
+    }
     const res = await postExplorerAction({
-      action: 'ajax_epub_save',
-      share: book.share,
-      item_rel: targetRel,
-      payload
+      action: 'ajax_write_file',
+      share: st.share,
+      item_rel: st.rel,
+      content: editor.value
     });
     if (!res.ok) {
       showAjaxError(res.error || 'Save error');
-      return;
+    } else {
+      st.dirty = false;
+      st.name = res.name || st.name;
+      st.rel = res.rel || st.rel;
+      st.shareLabel = res.share_label || st.shareLabel;
+      updateTitleAndStatus();
+      showToast(t('np_saved_ok').replace(/^✅\s*/, ''), 'ok');
+      reloadAllExplorerWindows();
     }
-    book.rel = res.rel;
-    book.name = res.name;
-    pathInp.value = res.rel;
-    dlBtn.style.display = 'inline-flex';
-    const titleEl = meta.el.querySelector('.os-win-title-text');
-    if (titleEl) titleEl.textContent = t('epub_studio') + ' — ' + res.name;
-    showToast(t('epub_saved'), 'ok');
   };
 
-  loadChapter(0);
-  renderSidebar();
+  const replaceSelectionOrAll = (transformFn) => {
+    pushHistory();
+    const s = editor.selectionStart, e = editor.selectionEnd;
+    if (s !== e) {
+      const rep = transformFn(editor.value.slice(s, e));
+      editor.value = editor.value.slice(0, s) + rep + editor.value.slice(e);
+      editor.setSelectionRange(s, s + rep.length);
+    } else {
+      editor.value = transformFn(editor.value);
+    }
+    st.dirty = true;
+    pushHistory();
+    updateTitleAndStatus();
+  };
+
+  const duplicateCurrentLine = () => {
+    pushHistory();
+    const val = editor.value;
+    const pos = editor.selectionStart;
+    const ls = val.lastIndexOf('\n', pos - 1) + 1;
+    let le = val.indexOf('\n', pos);
+    if (le === -1) le = val.length;
+    const lineTxt = val.slice(ls, le);
+    editor.value = val.slice(0, le) + '\n' + lineTxt + val.slice(le);
+    editor.setSelectionRange(le + 1, le + 1 + lineTxt.length);
+    st.dirty = true;
+    pushHistory();
+    updateTitleAndStatus();
+  };
+
+  const insertDateTime = () => {
+    pushHistory();
+    const now = new Date();
+    const str = now.toLocaleString(currentLang === 'en' ? 'en-GB' : 'fr-FR');
+    const s = editor.selectionStart, e = editor.selectionEnd;
+    editor.value = editor.value.slice(0, s) + str + editor.value.slice(e);
+    editor.setSelectionRange(s + str.length, s + str.length);
+    st.dirty = true;
+    pushHistory();
+    updateTitleAndStatus();
+  };
+
+  const gotoLinePrompt = () => {
+    const total = editor.value.split('\n').length;
+    const ans = prompt(`${t('np_goto')} (1 - ${total}) :`, '1');
+    const n = parseInt(ans, 10);
+    if (!n || n < 1) return;
+    const lines = editor.value.split('\n');
+    const target = Math.min(lines.length, n);
+    let offset = 0;
+    for (let i = 0; i < target - 1; i++) offset += lines[i].length + 1;
+    editor.focus();
+    editor.setSelectionRange(offset, offset + (lines[target - 1] || '').length);
+    updateTitleAndStatus();
+  };
+
+  meta.npState = st;
+
+  // Confirm unsaved changes on window close
+  const closeBtn = meta.el.querySelector('.act-close');
+  closeBtn.addEventListener('click', (e) => {
+    if (st.dirty && !confirm(t('np_unsaved'))) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }
+  }, true);
+
+  if (fileInfo) st.loadContent(fileInfo);
+  else updateTitleAndStatus();
+
+  editor.addEventListener('input', () => {
+    st.dirty = true;
+    pushHistory();
+    updateTitleAndStatus();
+    if (findBar.classList.contains('open')) getAllMatches();
+  });
+  editor.addEventListener('click', updateTitleAndStatus);
+  editor.addEventListener('keyup', updateTitleAndStatus);
+  editor.addEventListener('scroll', () => { gutter.scrollTop = editor.scrollTop; });
+
+  editor.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (e.shiftKey) openNotepadSaveAsModal(meta);
+      else st.saveCurrent();
+    } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) {
+      e.preventDefault();
+      findBar.classList.add('open');
+      findInp.focus(); findInp.select();
+      getAllMatches();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      gotoLinePrompt();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      duplicateCurrentLine();
+    } else if (e.key === 'F5') {
+      e.preventDefault();
+      insertDateTime();
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      pushHistory();
+      const s = editor.selectionStart, end = editor.selectionEnd;
+      if (e.shiftKey) {
+        const ls = editor.value.lastIndexOf('\n', s - 1) + 1;
+        if (editor.value.slice(ls, ls + 4) === '    ') {
+          editor.value = editor.value.slice(0, ls) + editor.value.slice(ls + 4);
+          editor.setSelectionRange(Math.max(ls, s - 4), Math.max(ls, end - 4));
+        }
+      } else {
+        editor.value = editor.value.substring(0, s) + '    ' + editor.value.substring(end);
+        editor.setSelectionRange(s + 4, s + 4);
+      }
+      st.dirty = true;
+      pushHistory();
+      updateTitleAndStatus();
+    }
+  });
+
+  b.querySelector('.np-new').onclick = () => {
+    if (st.dirty && !confirm(t('np_unsaved'))) return;
+    st.share = null; st.shareLabel = ''; st.rel = null; st.name = t('np_untitled'); st.dirty = false;
+    editor.value = '';
+    st.history = ['']; st.histIdx = 0;
+    updateTitleAndStatus();
+    editor.focus();
+  };
+  b.querySelector('.np-open').onclick = () => openNotepadFilePicker(meta);
+  b.querySelector('.np-save').onclick = () => st.saveCurrent();
+  b.querySelector('.np-saveas').onclick = () => openNotepadSaveAsModal(meta);
+
+  b.querySelector('.np-undo').onclick = () => {
+    if (st.histIdx > 0) {
+      st.histIdx--;
+      editor.value = st.history[st.histIdx];
+      st.dirty = true;
+      updateTitleAndStatus();
+    }
+  };
+  b.querySelector('.np-redo').onclick = () => {
+    if (st.histIdx < st.history.length - 1) {
+      st.histIdx++;
+      editor.value = st.history[st.histIdx];
+      st.dirty = true;
+      updateTitleAndStatus();
+    }
+  };
+
+  b.querySelector('.np-find-toggle').onclick = () => {
+    findBar.classList.toggle('open');
+    if (findBar.classList.contains('open')) { findInp.focus(); findInp.select(); getAllMatches(); }
+  };
+  b.querySelector('.np-find-close').onclick = () => findBar.classList.remove('open');
+  findInp.addEventListener('input', getAllMatches);
+  chkCase.addEventListener('change', getAllMatches);
+  chkRegex.addEventListener('change', getAllMatches);
+  findInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); } });
+
+  b.querySelector('.np-find-next').onclick = () => findStep(1);
+  b.querySelector('.np-find-prev').onclick = () => findStep(-1);
+  b.querySelector('.np-repl-one').onclick = () => {
+    const re = buildFindRegex(false);
+    if (!re) return;
+    const sel = editor.value.substring(editor.selectionStart, editor.selectionEnd);
+    if (re.test(sel)) {
+      pushHistory();
+      const s = editor.selectionStart;
+      editor.value = editor.value.substring(0, s) + replInp.value + editor.value.substring(editor.selectionEnd);
+      editor.setSelectionRange(s, s + replInp.value.length);
+      st.dirty = true;
+      pushHistory();
+      updateTitleAndStatus();
+      getAllMatches();
+    } else {
+      findStep(1);
+    }
+  };
+  b.querySelector('.np-repl-all').onclick = () => {
+    const re = buildFindRegex(true);
+    if (!re) return;
+    pushHistory();
+    editor.value = editor.value.replace(re, replInp.value);
+    st.dirty = true;
+    pushHistory();
+    updateTitleAndStatus();
+    getAllMatches();
+  };
+
+  b.querySelector('.np-goto').onclick = gotoLinePrompt;
+  b.querySelector('.np-date').onclick = insertDateTime;
+  b.querySelector('.np-upper').onclick = () => replaceSelectionOrAll(s => s.toUpperCase());
+  b.querySelector('.np-lower').onclick = () => replaceSelectionOrAll(s => s.toLowerCase());
+  b.querySelector('.np-sort').onclick = () => replaceSelectionOrAll(s => s.split('\n').sort((a, bL) => a.localeCompare(bL, currentLang, { numeric: true })).join('\n'));
+  b.querySelector('.np-trim').onclick = () => replaceSelectionOrAll(s => s.split('\n').map(l => l.replace(/[ \t]+$/g, '')).join('\n'));
+  b.querySelector('.np-dup').onclick = duplicateCurrentLine;
+
+  b.querySelector('.np-nums-toggle').onclick = (e) => {
+    st.showNums = !st.showNums;
+    gutter.classList.toggle('hidden', !st.showNums);
+    e.currentTarget.classList.toggle('active-toggle', st.showNums);
+  };
+  b.querySelector('.np-wrap-toggle').onclick = (e) => {
+    st.wrap = !st.wrap;
+    editor.classList.toggle('nowrap', !st.wrap);
+    e.currentTarget.classList.toggle('active-toggle', st.wrap);
+  };
+  b.querySelector('.np-font-sel').onchange = (e) => {
+    editor.classList.remove('sans', 'serif');
+    if (e.target.value !== 'mono') editor.classList.add(e.target.value);
+  };
+  b.querySelector('.np-font-dec').onclick = () => {
+    st.fontSize = Math.max(10, st.fontSize - 1);
+    editor.style.fontSize = st.fontSize + 'px';
+    gutter.style.fontSize = st.fontSize + 'px';
+  };
+  b.querySelector('.np-font-inc').onclick = () => {
+    st.fontSize = Math.min(28, st.fontSize + 1);
+    editor.style.fontSize = st.fontSize + 'px';
+    gutter.style.fontSize = st.fontSize + 'px';
+  };
+  b.querySelector('.np-print').onclick = () => {
+    const w = window.open('', '_blank', 'width=800,height=600');
+    if (!w) return;
+    w.document.write(`<pre style="font-family:monospace;white-space:pre-wrap;font-size:13px">${escHtml(editor.value)}</pre>`);
+    w.document.close();
+    w.print();
+  };
+  b.querySelector('.np-dl-local').onclick = () => {
+    const blob = new Blob([editor.value], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = st.name.includes('.') ? st.name : (st.name + '.txt');
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  editor.focus();
   return meta;
 }
 
+function openNotepadFilePicker(meta) {
+  document.getElementById('np-open-win-id').value = meta.id;
+  const sel = document.getElementById('np-open-share');
+  sel.innerHTML = '';
+  const shares = (INITIAL_FDATA && INITIAL_FDATA.shares) || [{ key: 'home', label: `Home (${CUR_USER})` }, { key: 'public', label: 'Public' }];
+  shares.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s.key;
+    opt.textContent = s.label;
+    sel.appendChild(opt);
+  });
+  const initSh = (meta.npState && meta.npState.share) || 'home';
+  sel.value = initSh;
+  document.getElementById('np-open-up-btn').onclick = () => {
+    if (!npOpenCurPath) return;
+    const p = npOpenCurPath.split('/');
+    p.pop();
+    loadNpOpenBrowser(npOpenCurShare, p.join('/'));
+  };
+  openModal('modal-np-open');
+  loadNpOpenBrowser(initSh, '');
+}
 
-
-(function mountEpubIconClean() {
-  function addIcon() {
-    if (document.getElementById('desk-epub-studio')) return;
-    const allEls = Array.from(document.querySelectorAll('div, button'));
-    const calcEl = allEls.find(el => {
-      if (el.children.length > 3) return false;
-      const txt = (el.textContent || '').trim();
-      return (txt === 'Calculator' || txt === 'Calculatrice') && el.offsetParent !== null;
-    });
-    if (!calcEl || !calcEl.parentNode) return;
-    const epubEl = calcEl.cloneNode(true);
-    epubEl.id = 'desk-epub-studio';
-    epubEl.removeAttribute('onclick');
-    epubEl.removeAttribute('ondblclick');
-    const children = epubEl.querySelectorAll('*');
-    if (children.length >= 2) {
-      children[0].textContent = '📖';
-      children[children.length - 1].textContent = 'EPUB Studio';
-      children[children.length - 1].removeAttribute('data-i18n');
-    } else {
-      epubEl.innerHTML = '<div style="font-size:2rem">📖</div><div>EPUB Studio</div>';
+async function loadNpOpenBrowser(share, path) {
+  npOpenCurShare = share;
+  npOpenCurPath = path;
+  document.getElementById('np-open-curpath').textContent = `${share} / ${path}`;
+  const listEl = document.getElementById('np-open-list');
+  listEl.innerHTML = '<div style="padding:12px;color:var(--win-muted)">...</div>';
+  try {
+    const r = await fetch(`/?ajax_list=1&share=${encodeURIComponent(share)}&path=${encodeURIComponent(path)}`);
+    const j = await r.json();
+    if (!j.ok) { listEl.innerHTML = `<div style="padding:12px;color:var(--danger)">${escHtml(j.error || 'Error')}</div>`; return; }
+    listEl.innerHTML = '';
+    const entries = j.entries || [];
+    if (!entries.length) {
+      listEl.innerHTML = `<div style="padding:12px;color:var(--win-muted)">${escHtml(t('empty_dir'))}</div>`;
+      return;
     }
-    epubEl.addEventListener('dblclick', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof openEpubEditor === 'function') openEpubEditor('home', '', '');
+    entries.forEach(ent => {
+      const row = document.createElement('div');
+      row.className = 'np-open-row';
+      row.innerHTML = `<span>${getFileIcon(ent.name, ent.is_dir)} ${escHtml(ent.name)}</span><small style="color:var(--win-muted)">${ent.is_dir ? '' : formatBytes(ent.size)}</small>`;
+      row.onclick = async () => {
+        if (ent.is_dir) {
+          loadNpOpenBrowser(share, ent.rel);
+        } else {
+          const winId = document.getElementById('np-open-win-id').value;
+          const targetMeta = windowsRegistry.get(winId);
+          const res = await postExplorerAction({ action: 'ajax_read_file', share, item_rel: ent.rel });
+          closeModal('modal-np-open');
+          if (!res.ok) { showAjaxError(res.error || 'Cannot open file'); return; }
+          if (targetMeta && targetMeta.npState) targetMeta.npState.loadContent(res);
+          else openNotepadWindow(res);
+        }
+      };
+      listEl.appendChild(row);
     });
-    calcEl.insertAdjacentElement('afterend', epubEl);
+  } catch (e) {
+    listEl.innerHTML = '<div style="padding:12px;color:var(--danger)">Network error</div>';
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addIcon);
-  else addIcon();
-  setTimeout(addIcon, 300);
-})();
+}
 
+async function openNotepadWithFile(share, rel, name) {
+  const res = await postExplorerAction({ action: 'ajax_read_file', share, item_rel: rel });
+  if (!res.ok) {
+    showAjaxError(res.error || 'Cannot open file');
+    return;
+  }
+  openNotepadWindow(res);
+}
+
+function openNotepadSaveAsModal(meta) {
+  document.getElementById('saveas-win-id').value = meta.id;
+  const sel = document.getElementById('saveas-share');
+  sel.innerHTML = '';
+  const shares = (INITIAL_FDATA && INITIAL_FDATA.shares) || [{ key: 'home', label: `Home (${CUR_USER})` }, { key: 'public', label: 'Public' }];
+  shares.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s.key;
+    opt.textContent = s.label;
+    sel.appendChild(opt);
+  });
+  const st = meta.npState;
+  if (st.share) sel.value = st.share;
+  document.getElementById('saveas-path').value = st.rel || (st.name === t('np_untitled') ? 'notes.txt' : st.name);
+  openModal('modal-saveas');
+}
+
+async function submitNotepadSaveAs(e) {
+  e.preventDefault();
+  const winId = document.getElementById('saveas-win-id').value;
+  const meta = windowsRegistry.get(winId);
+  if (!meta || !meta.npState) { closeModal('modal-saveas'); return; }
+  const share = document.getElementById('saveas-share').value;
+  let rel = document.getElementById('saveas-path').value.trim();
+  if (!rel) return;
+  closeModal('modal-saveas');
+  meta.npState.share = share;
+  meta.npState.rel = rel;
+  await meta.npState.saveCurrent();
+}
+
+function triggerOpenNotepadSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (selList.length !== 1 || selList[0].is_dir) return;
+  hideContextMenus();
+  openNotepadWithFile(meta.explorerState.data.current_share || 'home', selList[0].rel, selList[0].name);
+}
+
+/* ==================== WIREGUARD USER & QR HELPERS ==================== */
+function showWgConfigModal(wgData) {
+  document.getElementById('wg-qr-title').textContent = `🔒 WireGuard — ${wgData.username} (${wgData.ip})`;
+  const svgBox = document.getElementById('wg-qr-svg');
+  if (wgData.qr_svg) {
+    svgBox.innerHTML = wgData.qr_svg;
+    svgBox.style.display = 'inline-flex';
+  } else {
+    svgBox.style.display = 'none';
+  }
+  document.getElementById('wg-qr-conf').textContent = wgData.config_text || '';
+  document.getElementById('wg-qr-dl').href = `?download_wg=${encodeURIComponent(wgData.username)}`;
+  openModal('modal-wg-qr');
+}
+
+function copyWgModalConf() {
+  const txt = document.getElementById('wg-qr-conf').textContent;
+  navigator.clipboard?.writeText(txt).then(() => showToast('Config copied / Copiée', 'ok'));
+}
+
+async function renderUserWireGuardBox(container) {
+  if (!container) return;
+  const res = await postExplorerAction({ action: 'ajax_wg_my_config' });
+  if (!res.ok) {
+    container.innerHTML = `<small style="color:var(--win-muted)">${escHtml(res.error || 'WireGuard unavailable')}</small>`;
+    return;
+  }
+  const statusBadge = res.enabled
+    ? `<span class="tag" style="border-color:var(--ok);color:var(--ok)">● ${escHtml(t('wg_active'))}</span>`
+    : `<span class="tag" style="border-color:var(--danger);color:var(--danger)">● ${escHtml(t('wg_disabled'))}</span>`;
+
+  container.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <div style="font-size:.83rem">
+        ${statusBadge}
+        <strong>IP VPN :</strong> ${escHtml(res.ip)} &nbsp;|&nbsp;
+        <strong>Endpoint :</strong> ${escHtml(res.endpoint)}:${escHtml(res.port)}<br>
+        <small style="color:var(--win-muted)">SMB VPN : \\\\${escHtml(res.server_ip)}\\Public &nbsp;•&nbsp; Web VPN : https://${escHtml(res.server_ip)}:8088</small>
+      </div>
+      <div class="act-row">
+        <button type="button" class="btn-win sec" id="btn-user-wg-qr">📱 QR / Config</button>
+        <a class="btn-win" href="?download_wg=1">⬇️ .conf</a>
+      </div>
+    </div>`;
+  const qrBtn = container.querySelector('#btn-user-wg-qr');
+  if (qrBtn) qrBtn.onclick = () => showWgConfigModal(res);
+}
+
+async function openAdminPeerQr(username) {
+  const fd = new FormData();
+  fd.append('csrf', CSRF_TOKEN);
+  fd.append('action', 'ajax_admin');
+  fd.append('sub_action', 'wg_peer_config');
+  fd.append('user', username);
+  const r = await fetch('/', { method: 'POST', body: fd });
+  const j = await r.json();
+  if (!j.ok) { showToast(j.error || 'Error', 'err'); return; }
+  showWgConfigModal(j);
+}
+
+/* ==================== UNIFIED ADMIN HUB (AJAX, PERSISTENT WINDOW) ==================== */
+function openAdminWindow(initialTab = 'users') {
+  if (!IS_ADMIN) return;
+  const meta = createOSWindow({
+    title: t('desk_admin'),
+    icon: '🛡️',
+    width: 1100,
+    height: 690,
+    type: 'admin',
+    singletonKey: 'admin_hub'
+  });
+  if (!meta.bodyEl.hasChildNodes()) {
+    const tpl = document.getElementById('tpl-admin-hub');
+    if (tpl) meta.bodyEl.appendChild(tpl.content.cloneNode(true));
+    meta.adminActiveTab = initialTab;
+    meta.bodyEl.querySelectorAll('.admin-tab-btn').forEach(btn => {
+      btn.onclick = () => {
+        meta.adminActiveTab = btn.dataset.atab;
+        renderAdminHub(meta);
+      };
+    });
+    meta.bodyEl.querySelector('.admin-refresh-btn').onclick = () => refreshAdminStatus(meta);
+    meta.bodyEl.querySelector('.admin-chk-upd-btn').onclick = () => checkAppUpdate(meta, false);
+    meta.bodyEl.querySelector('.admin-do-upd-btn').onclick = () => runAppUpdate(meta);
+    checkAppUpdate(meta, true);
+  } else if (initialTab) {
+    meta.adminActiveTab = initialTab;
+  }
+  applyTranslations(meta.el);
+  renderAdminHub(meta);
+}
+
+async function checkAppUpdate(meta, silent = false) {
+  const bar = meta && meta.bodyEl.querySelector('.admin-update-bar');
+  const msgEl = meta && meta.bodyEl.querySelector('.admin-update-msg');
+  const verBadge = meta && meta.bodyEl.querySelector('.admin-ver-badge');
+  try {
+    const fd = new FormData();
+    fd.append('csrf', CSRF_TOKEN);
+    fd.append('action', 'ajax_admin');
+    fd.append('sub_action', 'check_update');
+    const r = await fetch('/', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!j.ok) {
+      if (!silent) showToast(j.error || 'Erreur vérification MAJ', 'err');
+      return;
+    }
+    if (verBadge && j.current_version) verBadge.textContent = 'v' + j.current_version;
+    if (j.update_available && bar && msgEl) {
+      msgEl.innerHTML = `🚀 <strong>Nouvelle version disponible : v${escHtml(j.remote_version)}</strong> (actuelle : v${escHtml(j.current_version)})`;
+      bar.style.display = 'flex';
+      if (!silent) showToast(`Mise à jour v${j.remote_version} disponible !`, 'ok');
+    } else {
+      if (bar) bar.style.display = 'none';
+      if (!silent) {
+        if (j.error) showToast('Vérification impossible : ' + j.error, 'err');
+        else showToast(`Application à jour (v${j.current_version})`, 'ok');
+      }
+    }
+  } catch (e) {
+    if (!silent) showToast('Erreur réseau lors de la vérification', 'err');
+  }
+}
+
+async function runAppUpdate(meta) {
+  if (!confirm('Installer la mise à jour maintenant ? L\'interface va se recharger.')) return;
+  const busy = meta && meta.bodyEl.querySelector('.admin-busy-bar');
+  if (busy) busy.style.display = 'block';
+  try {
+    const fd = new FormData();
+    fd.append('csrf', CSRF_TOKEN);
+    fd.append('action', 'ajax_admin');
+    fd.append('sub_action', 'do_update');
+    const r = await fetch('/', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (j.ok) {
+      showToast(j.message || 'Mise à jour installée !', 'ok');
+      setTimeout(() => window.location.reload(), 2500);
+    } else {
+      showToast(j.error || 'Erreur mise à jour', 'err');
+      if (busy) busy.style.display = 'none';
+    }
+  } catch (e) {
+    showToast('Redémarrage du service en cours...', 'ok');
+    setTimeout(() => window.location.reload(), 3000);
+  }
+}
+
+async function refreshAdminStatus(meta) {
+  const busy = meta && meta.bodyEl.querySelector('.admin-busy-bar');
+  if (busy) busy.style.display = 'block';
+  try {
+    const r = await fetch('/?ajax_admin_status=1');
+    const j = await r.json();
+    if (j.ok && j.status) {
+      adminStatusData = j.status;
+      if (meta) renderAdminHub(meta);
+    } else {
+      showToast(j.error || 'Error', 'err');
+    }
+  } catch (e) {
+    showToast('Network error', 'err');
+  } finally {
+    if (busy) busy.style.display = 'none';
+  }
+}
+
+async function submitAdminAction(payloadObj) {
+  const meta = Array.from(windowsRegistry.values()).find(m => m.type === 'admin');
+  const busy = meta && meta.bodyEl.querySelector('.admin-busy-bar');
+  if (busy) busy.style.display = 'block';
+  try {
+    const fd = new FormData();
+    fd.append('csrf', CSRF_TOKEN);
+    fd.append('action', 'ajax_admin');
+    for (const [k, v] of Object.entries(payloadObj)) {
+      if (Array.isArray(v)) {
+        v.forEach(item => fd.append(k + '[]', item));
+      } else {
+        fd.append(k, v);
+      }
+    }
+    const resp = await fetch('/', { method: 'POST', body: fd });
+    const res = await resp.json();
+    if (res.status) adminStatusData = res.status;
+    if (res.ok) {
+      showToast(res.message || 'OK', 'ok');
+    } else {
+      showToast(res.error || 'Error', 'err');
+    }
+    if (meta) renderAdminHub(meta);
+    reloadAllExplorerWindows();
+  } catch (e) {
+    showToast('Network error', 'err');
+  } finally {
+    if (busy) busy.style.display = 'none';
+  }
+}
+
+function handleAdminForm(e, formEl) {
+  e.preventDefault();
+  const payload = {};
+  const fd = new FormData(formEl);
+  for (const [k, v] of fd.entries()) {
+    if (k.endsWith('[]')) {
+      const cleanK = k.slice(0, -2);
+      if (!payload[cleanK]) payload[cleanK] = [];
+      payload[cleanK].push(v);
+    } else {
+      payload[k] = v;
+    }
+  }
+  submitAdminAction(payload);
+}
+
+function renderAdminHub(meta) {
+  const b = meta.bodyEl;
+  const tab = meta.adminActiveTab || 'users';
+  meta.titleEl.textContent = `${t('desk_admin')} — ${t('tab_' + tab)}`;
+  meta.taskLabelEl.textContent = t('desk_admin');
+
+  b.querySelectorAll('.admin-tab-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.atab === tab);
+  });
+
+  const d = adminStatusData || {};
+  const box = b.querySelector('.admin-tab-content');
+  const dataPath = d.disk?.path || '/data';
+  const diskPct = parseInt(d.disk?.used_pct || 0, 10);
+  const bdiskPct = parseInt(d.backup_disk?.used_pct || 0, 10);
+  const users = d.users || [];
+  const groups = d.groups || [];
+  const backups = d.backups || [];
+  const logs = d.logs || [];
+  const mounts = d.mounts || [];
+  const wg = d.wireguard || {};
+
+  const kpiHtml = `
+    <div class="kpi-grid">
+      <div class="kpi"><span>${escHtml(t('kpi_users'))}</span><strong>${users.length}</strong></div>
+      <div class="kpi"><span>${escHtml(t('kpi_groups'))}</span><strong>${groups.length}</strong></div>
+      <div class="kpi"><span>${escHtml(t('kpi_backups'))}</span><strong>${backups.length}</strong></div>
+      <div class="kpi">
+        <span>${escHtml(t('kpi_disk'))} (${escHtml(dataPath)})</span>
+        <strong>${escHtml((d.disk?.used_gb ?? 0) + ' / ' + (d.disk?.total_gb ?? 0) + ' GB (' + diskPct + '%)')}</strong>
+        <div class="bar ${diskPct >= 95 ? 'crit' : (diskPct >= 80 ? 'warn' : '')}"><div style="width:${diskPct}%"></div></div>
+      </div>
+    </div>`;
+
+  if (tab === 'users') {
+    const rows = users.map(u => {
+      const slug = u.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const curQ = Math.round((u.hard_kb || 0) / 1048576);
+      const usedGb = ((u.used_kb || 0) / 1048576).toFixed(2);
+      const pct = u.hard_kb > 0 ? Math.min(100, Math.round((u.used_kb / u.hard_kb) * 100)) : 0;
+      const gTags = (u.groups || []).length ? u.groups.map(g => `<span class="tag">${escHtml(g)}</span>`).join('') : '-';
+      const presetsHtml = QUOTA_PRESETS.map(([v, l]) => `<button type="button" class="preset-btn" onclick="setSiblingInputVal(this, ${v})">${l}</button>`).join('');
+      return `<tr>
+        <td><strong>${escHtml(u.name)}</strong></td>
+        <td>
+          <small>${u.hard_kb > 0 ? `${usedGb} / ${curQ} GB (${pct}%)` : `${usedGb} GB / ∞`}</small>
+          ${u.hard_kb > 0 ? `<div class="bar ${pct>=95?'crit':(pct>=80?'warn':'')}"><div style="width:${pct}%"></div></div>` : ''}
+          <div style="margin-top:4px">${gTags}</div>
+        </td>
+        <td>
+          <div class="act-row">
+            <button type="button" class="btn-win sec" onclick="toggleDrawer(this, 'u-quota-${slug}')">Quota</button>
+            <button type="button" class="btn-win sec" onclick="toggleDrawer(this, 'u-pass-${slug}')">Password</button>
+            <button type="button" class="btn-win sec" onclick="openAdminPeerQr(${JSON.stringify(u.name)})">🔒 VPN</button>
+            <button type="button" class="btn-win danger" onclick="toggleDrawer(this, 'u-del-${slug}')">${escHtml(t('cmd_del'))}</button>
+          </div>
+          <div class="drawer drawer-u-quota-${slug}">
+            <div class="preset-grid">${presetsHtml}</div>
+            <form onsubmit="handleAdminForm(event, this)" class="act-row">
+              <input type="hidden" name="sub_action" value="user_quota">
+              <input type="hidden" name="user" value="${escHtml(u.name)}">
+              <input type="number" name="quota" min="0" value="${curQ}" class="w-num">
+              <button type="submit" class="btn-win">${escHtml(t('btn_apply'))}</button>
+            </form>
+          </div>
+          <div class="drawer drawer-u-pass-${slug}">
+            <form onsubmit="handleAdminForm(event, this)" class="act-row">
+              <input type="hidden" name="sub_action" value="passwd">
+              <input type="hidden" name="user" value="${escHtml(u.name)}">
+              <input type="password" name="pass" placeholder="New password" required class="w-pass">
+              <button type="submit" class="btn-win">${escHtml(t('btn_save'))}</button>
+            </form>
+          </div>
+          <div class="drawer danger-box drawer-u-del-${slug}">
+            <form onsubmit="handleAdminForm(event, this)" class="act-stack">
+              <input type="hidden" name="sub_action" value="del_user">
+              <input type="hidden" name="user" value="${escHtml(u.name)}">
+              <label style="font-size:.82rem;color:var(--danger);display:flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" name="del_dir" value="1"> ${escHtml(dataPath)}/users/${escHtml(u.name)}
+              </label>
+              <div class="act-row"><button type="submit" class="btn-win danger">${escHtml(t('btn_confirm'))}</button></div>
+            </form>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    box.innerHTML = `${kpiHtml}
+      <div class="card">
+        <div class="card-header"><h2>${escHtml(t('adm_users_h'))}</h2></div>
+        <form onsubmit="handleAdminForm(event, this)" class="add-bar">
+          <input type="hidden" name="sub_action" value="add_user">
+          <input type="text" name="user" placeholder="Username" required pattern="[a-zA-Z0-9._-]+">
+          <input type="password" name="pass" placeholder="Password" required>
+          <input type="number" name="quota" placeholder="GB" min="0" value="0">
+          <button type="submit" class="btn-win">${escHtml(t('btn_add'))}</button>
+        </form>
+        <table class="win-table">
+          <colgroup><col style="width:20%"><col style="width:30%"><col style="width:50%"></colgroup>
+          <thead><tr><th>${escHtml(t('th_account'))}</th><th>${escHtml(t('th_qg'))}</th><th>${escHtml(t('th_mgmt'))}</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>${escHtml(t('adm_adm_h'))}</h2></div>
+        <form onsubmit="handleAdminForm(event, this)" class="act-row">
+          <input type="hidden" name="sub_action" value="set_admins">
+          <input type="text" name="admin_users" value="${escHtml((d.admin_users || [CUR_USER]).join(', '))}" required style="flex:1">
+          <button type="submit" class="btn-win">${escHtml(t('btn_save'))}</button>
+        </form>
+      </div>`;
+  } else if (tab === 'groups') {
+    const rows = groups.map(g => {
+      const slug = g.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const curQ = Math.round((g.hard_kb || 0) / 1048576);
+      const usedGb = ((g.used_kb || 0) / 1048576).toFixed(2);
+      const pct = g.hard_kb > 0 ? Math.min(100, Math.round((g.used_kb / g.hard_kb) * 100)) : 0;
+      const mems = g.members || [];
+      const presetsHtml = QUOTA_PRESETS.map(([v, l]) => `<button type="button" class="preset-btn" onclick="setSiblingInputVal(this, ${v})">${l}</button>`).join('');
+      const chipsHtml = users.map(u => {
+        const isM = mems.includes(u.name);
+        return `<form onsubmit="handleAdminForm(event, this)" style="display:inline">
+          <input type="hidden" name="sub_action" value="group_member">
+          <input type="hidden" name="mode" value="${isM ? 'del' : 'add'}">
+          <input type="hidden" name="group" value="${escHtml(g.name)}">
+          <input type="hidden" name="user" value="${escHtml(u.name)}">
+          <button type="submit" class="member-chip ${isM ? 'in-group' : ''}"><span>${escHtml(u.name)}</span><span>${isM ? '×' : '+'}</span></button>
+        </form>`;
+      }).join('');
+      return `<tr>
+        <td>
+          <strong>${escHtml(g.name)}</strong><br>
+          <small style="color:var(--win-muted)">\\\\${escHtml(HOSTNAME)}\\${escHtml(g.name)}</small><br>
+          <small>${g.hard_kb > 0 ? `${usedGb} / ${curQ} GB (${pct}%)` : `${usedGb} GB / ∞`}</small>
+          ${g.hard_kb > 0 ? `<div class="bar ${pct>=95?'crit':(pct>=80?'warn':'')}"><div style="width:${pct}%"></div></div>` : ''}
+        </td>
+        <td>
+          <span class="tip-badge">👥 ${mems.length}${mems.length ? `<span class="tip-box">${escHtml(mems.join(', '))}</span>` : ''}</span>
+        </td>
+        <td>
+          <div class="act-row">
+            <button type="button" class="btn-win sec" onclick="toggleDrawer(this, 'g-mem-${slug}')">${escHtml(t('th_members'))}</button>
+            <button type="button" class="btn-win sec" onclick="toggleDrawer(this, 'g-quota-${slug}')">Quota</button>
+            <button type="button" class="btn-win danger" onclick="toggleDrawer(this, 'g-del-${slug}')">${escHtml(t('cmd_del'))}</button>
+          </div>
+          <div class="drawer drawer-g-mem-${slug}"><div class="member-chip-list">${chipsHtml}</div></div>
+          <div class="drawer drawer-g-quota-${slug}">
+            <div class="preset-grid">${presetsHtml}</div>
+            <form onsubmit="handleAdminForm(event, this)" class="act-row">
+              <input type="hidden" name="sub_action" value="group_quota">
+              <input type="hidden" name="group" value="${escHtml(g.name)}">
+              <input type="number" name="quota" min="0" value="${curQ}" class="w-num">
+              <button type="submit" class="btn-win">${escHtml(t('btn_apply'))}</button>
+            </form>
+          </div>
+          <div class="drawer danger-box drawer-g-del-${slug}">
+            <form onsubmit="handleAdminForm(event, this)" class="act-stack">
+              <input type="hidden" name="sub_action" value="del_group">
+              <input type="hidden" name="group" value="${escHtml(g.name)}">
+              <label style="font-size:.82rem;color:var(--danger);display:flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" name="del_dir" value="1"> ${escHtml(dataPath)}/groups/${escHtml(g.name)}
+              </label>
+              <div class="act-row"><button type="submit" class="btn-win danger">${escHtml(t('btn_confirm'))}</button></div>
+            </form>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    box.innerHTML = `${kpiHtml}
+      <div class="card">
+        <div class="card-header"><h2>${escHtml(t('adm_groups_h'))}</h2></div>
+        <form onsubmit="handleAdminForm(event, this)" class="add-bar group-bar">
+          <input type="hidden" name="sub_action" value="add_group">
+          <input type="text" name="group" placeholder="Group name" required pattern="[a-zA-Z0-9_-]+">
+          <input type="number" name="quota" placeholder="GB" min="0" value="0">
+          <button type="submit" class="btn-win">${escHtml(t('btn_create'))}</button>
+        </form>
+        <table class="win-table">
+          <colgroup><col style="width:32%"><col style="width:20%"><col style="width:48%"></colgroup>
+          <thead><tr><th>${escHtml(t('th_group'))}</th><th>${escHtml(t('th_members'))}</th><th>${escHtml(t('th_mgmt'))}</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  } else if (tab === 'backups') {
+    const rows = backups.map(bk => {
+      const bId = parseInt(bk.id, 10);
+      const uList = bk.saved_users || [];
+      const gList = bk.saved_groups || [];
+      const uBtns = uList.map(su => `<form onsubmit="handleAdminForm(event, this)" style="display:inline"><input type="hidden" name="sub_action" value="restore"><input type="hidden" name="backup_id" value="${bId}"><input type="hidden" name="restore_scope" value="user:${escHtml(su)}"><button type="submit" class="restore-item-btn">👤 ${escHtml(su)}</button></form>`).join('');
+      const gBtns = gList.map(sg => `<form onsubmit="handleAdminForm(event, this)" style="display:inline"><input type="hidden" name="sub_action" value="restore"><input type="hidden" name="backup_id" value="${bId}"><input type="hidden" name="restore_scope" value="group:${escHtml(sg)}"><button type="submit" class="restore-item-btn">👥 ${escHtml(sg)}</button></form>`).join('');
+      return `<tr>
+        <td><strong>${escHtml(bk.name)}</strong><br><small style="color:var(--win-muted)">${escHtml(bk.snap_base || '')}</small></td>
+        <td><span class="tag ${bk.is_auto ? 'plan' : ''}">${escHtml(bk.is_auto ? t('bkp_auto') : t('bkp_man'))}</span></td>
+        <td>
+          <span class="tip-badge">👤 ${uList.length}${uList.length ? `<span class="tip-box">${escHtml(uList.join(', '))}</span>` : ''}</span>
+          <span class="tip-badge">👥 ${gList.length}${gList.length ? `<span class="tip-box">${escHtml(gList.join(', '))}</span>` : ''}</span>
+        </td>
+        <td><small>Conf: ${escHtml(bk.conf_kb)} KB<br>Data: ${escHtml(bk.data_size)}</small></td>
+        <td>
+          <div class="act-stack">
+            <div class="act-row">
+              <form onsubmit="handleAdminForm(event, this)" style="display:inline">
+                <input type="hidden" name="sub_action" value="restore"><input type="hidden" name="backup_id" value="${bId}"><input type="hidden" name="restore_scope" value="all">
+                <button type="submit" class="btn-win">${escHtml(t('btn_rest_all'))}</button>
+              </form>
+              <button type="button" class="btn-win sec" onclick="toggleDrawer(this, 'b-users-${bId}')">${escHtml(t('btn_user'))}</button>
+              <button type="button" class="btn-win sec" onclick="toggleDrawer(this, 'b-shares-${bId}')">${escHtml(t('btn_share'))}</button>
+            </div>
+            <div class="drawer drawer-b-users-${bId}"><div class="restore-list">${uBtns}</div></div>
+            <div class="drawer drawer-b-shares-${bId}">
+              <div class="restore-list">
+                <form onsubmit="handleAdminForm(event, this)" style="display:inline">
+                  <input type="hidden" name="sub_action" value="restore"><input type="hidden" name="backup_id" value="${bId}"><input type="hidden" name="restore_scope" value="public">
+                  <button type="submit" class="restore-item-btn">🌐 Public</button>
+                </form>
+                ${gBtns}
+              </div>
+            </div>
+            <div class="act-row">
+              <a class="btn-win sec" href="?download_id=${bId}">Conf (.tar.gz)</a>
+              <form onsubmit="handleAdminForm(event, this)" style="display:inline">
+                <input type="hidden" name="sub_action" value="del_backup"><input type="hidden" name="backup_id" value="${bId}">
+                <button type="submit" class="btn-win danger">${escHtml(t('cmd_del'))}</button>
+              </form>
+            </div>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    box.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>${escHtml(t('adm_bkp_h'))}</h2>
+            <small style="color:var(--win-muted)">Path: <strong>${escHtml(d.backup_disk?.path || '/mnt/backup-data')}</strong></small>
+          </div>
+          <form onsubmit="handleAdminForm(event, this)">
+            <input type="hidden" name="sub_action" value="backup_manual">
+            <button type="submit" class="btn-win">${escHtml(t('btn_bkp_now'))}</button>
+          </form>
+        </div>
+        <table class="win-table">
+          <colgroup><col style="width:24%"><col style="width:11%"><col style="width:20%"><col style="width:12%"><col style="width:33%"></colgroup>
+          <thead><tr><th>${escHtml(t('th_bkp'))}</th><th>Type</th><th>${escHtml(t('th_inc'))}</th><th>${escHtml(t('col_size'))}</th><th>${escHtml(t('th_rest'))}</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  } else if (tab === 'schedule') {
+    const curDays = (d.schedule?.days || '*') === '*' ? WEEK_DAYS.map(x => x[0]) : String(d.schedule.days).split(',');
+    const dayChecks = WEEK_DAYS.map(([en, lbl]) => `<label class="day-chk"><input type="checkbox" name="sched_days[]" value="${en}" ${curDays.includes(en) ? 'checked' : ''}> ${lbl}</label>`).join('');
+    const logRows = logs.map(l => `<tr>
+      <td><small style="color:var(--win-muted)">${escHtml(l.dt)}</small></td>
+      <td><span class="tag">${escHtml(l.action)}</span></td>
+      <td><strong>${escHtml(l.target)}</strong></td>
+      <td>${escHtml(l.details)}</td>
+    </tr>`).join('');
+
+    box.innerHTML = `
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header"><h2>${escHtml(t('adm_sch_h'))}</h2></div>
+          <form onsubmit="handleAdminForm(event, this)">
+            <input type="hidden" name="sub_action" value="set_schedule">
+            <div class="day-grid">${dayChecks}</div>
+            <div class="act-row" style="margin-top:12px">
+              <input type="time" name="sched_time" value="${escHtml(d.schedule?.time || '02:30')}" required style="width:120px">
+              <button type="submit" class="btn-win">${escHtml(t('btn_save'))}</button>
+            </div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>${escHtml(t('adm_ret_h'))}</h2></div>
+          <form onsubmit="handleAdminForm(event, this)" class="act-row">
+            <input type="hidden" name="sub_action" value="set_retention">
+            <label style="font-size:.86rem">${escHtml(t('lbl_ret'))}</label>
+            <input type="number" name="count" min="1" max="500" value="${parseInt(d.retention?.count || 10, 10)}" class="w-num">
+            <button type="submit" class="btn-win">${escHtml(t('btn_apply'))}</button>
+          </form>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>${escHtml(t('adm_log_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:18%"><col style="width:18%"><col style="width:22%"><col style="width:42%"></colgroup>
+          <thead><tr><th>Date</th><th>Action</th><th>${escHtml(t('th_target'))}</th><th>${escHtml(t('th_details'))}</th></tr></thead>
+          <tbody>${logRows}</tbody>
+        </table>
+      </div>`;
+  } else if (tab === 'disk') {
+    const mountRows = mounts.map(m => {
+      const base = m.mount === '/' ? '/mnt' : m.mount.replace(/\/+$/, '');
+      const sugData = m.mount === '/' ? '/data' : (base + '/samba-data');
+      const sugBkp = base + '/samba-backups';
+      return `<tr>
+        <td><strong>${escHtml(m.mount)}</strong><br><small style="color:var(--win-muted)">${escHtml(m.device)}</small></td>
+        <td>
+          <small>${m.used_gb} / ${m.total_gb} GB (${m.used_pct}%) — Free: ${m.free_gb} GB</small>
+          <div class="bar ${m.used_pct>=95?'crit':(m.used_pct>=80?'warn':'')}"><div style="width:${m.used_pct}%"></div></div>
+        </td>
+        <td style="text-align:right">
+          <div class="act-row" style="justify-content:flex-end">
+            <button type="button" class="btn-win sec" onclick="pickDataMountPath(${JSON.stringify(sugData)})">${escHtml(t('disk_use_data'))}</button>
+            <button type="button" class="btn-win sec" onclick="pickBackupMountPath(${JSON.stringify(sugBkp)})">${escHtml(t('disk_use_bkp'))}</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    box.innerHTML = `
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header"><h2>${escHtml(t('disk_data_h'))}</h2></div>
+          <div style="margin-bottom:10px">
+            <small style="color:var(--win-muted)">${escHtml(t('disk_data_cur'))}: <strong>${escHtml(dataPath)}</strong> (mount: ${escHtml(d.disk?.mount || '/')})</small><br>
+            <small style="color:var(--win-muted)">${escHtml((d.disk?.used_gb ?? 0) + ' / ' + (d.disk?.total_gb ?? 0) + ' GB (' + diskPct + '%) — Free: ' + (d.disk?.free_gb ?? 0) + ' GB')}</small>
+            <div class="bar ${diskPct >= 95 ? 'crit' : (diskPct >= 80 ? 'warn' : '')}"><div style="width:${diskPct}%"></div></div>
+          </div>
+          <form onsubmit="handleAdminForm(event, this)" class="act-stack">
+            <input type="hidden" name="sub_action" value="set_data_dir">
+            <input type="text" id="inp-admin-data-dir" name="data_dir" value="${escHtml(dataPath)}" required>
+            <label style="font-size:.82rem;display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:4px">
+              <input type="checkbox" name="move_data" value="1">
+              <span>${escHtml(t('disk_data_move_chk'))}</span>
+            </label>
+            <div class="act-row" style="margin-top:6px">
+              <button type="submit" class="btn-win">${escHtml(t('btn_apply'))}</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>${escHtml(t('adm_dsk_h'))}</h2></div>
+          <div style="margin-bottom:10px">
+            <small style="color:var(--win-muted)">${escHtml(t('disk_cur_path'))}: <strong>${escHtml(d.backup_disk?.path || '/mnt/backup-data')}</strong> (mount: ${escHtml(d.backup_disk?.mount || '/')})</small><br>
+            <small style="color:var(--win-muted)">${escHtml((d.backup_disk?.used_gb ?? 0) + ' / ' + (d.backup_disk?.total_gb ?? 0) + ' GB (' + bdiskPct + '%)')}</small>
+            <div class="bar ${bdiskPct >= 95 ? 'crit' : (bdiskPct >= 80 ? 'warn' : '')}"><div style="width:${bdiskPct}%"></div></div>
+          </div>
+          <form onsubmit="handleAdminForm(event, this)" class="act-stack">
+            <input type="hidden" name="sub_action" value="set_backup_dir">
+            <input type="text" id="inp-admin-backup-dir" name="backup_dir" value="${escHtml(d.backup_disk?.path || '/mnt/backup-data')}" required>
+            <label style="font-size:.82rem;display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:4px">
+              <input type="checkbox" name="move_backups" value="1">
+              <span>${escHtml(t('disk_move_chk'))}</span>
+            </label>
+            <div class="act-row" style="margin-top:6px">
+              <button type="submit" class="btn-win">${escHtml(t('btn_apply'))}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>${escHtml(t('disk_mounts_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:28%"><col style="width:44%"><col style="width:28%"></colgroup>
+          <thead><tr><th>Mount / Device</th><th>${escHtml(t('col_size'))}</th><th></th></tr></thead>
+          <tbody>${mountRows}</tbody>
+        </table>
+      </div>`;
+  } else if (tab === 'vpn') {
+    const peers = wg.peers || [];
+    const subnet = wg.subnet || '10.66.66';
+    const splitVal = `${subnet}.0/24`;
+    const peerRows = peers.map(p => {
+      const online = p.handshake && (Math.floor(Date.now() / 1000) - p.handshake) < 180;
+      const hsTxt = p.handshake ? new Date(p.handshake * 1000).toLocaleTimeString(currentLang === 'en' ? 'en-GB' : 'fr-FR') : '—';
+      return `<tr>
+        <td><strong>${escHtml(p.username)}</strong></td>
+        <td><code>${escHtml(p.ip)}</code></td>
+        <td>
+          <span class="tag" style="border-color:${p.enabled ? (online ? 'var(--ok)' : 'var(--win-accent)') : 'var(--danger)'};color:${p.enabled ? (online ? 'var(--ok)' : 'var(--win-text)') : 'var(--danger)'}">
+            ${p.enabled ? (online ? '● Online' : escHtml(t('wg_active'))) : escHtml(t('wg_disabled'))}
+          </span><br>
+          <small style="color:var(--win-muted)">HS: ${escHtml(hsTxt)} | ↓${formatBytes(p.rx)} ↑${formatBytes(p.tx)}</small>
+        </td>
+        <td>
+          <div class="act-row">
+            <button type="button" class="btn-win sec" onclick="openAdminPeerQr(${JSON.stringify(p.username)})">📱 QR</button>
+            <a class="btn-win sec" href="?download_wg=${encodeURIComponent(p.username)}">⬇️ .conf</a>
+            <form onsubmit="handleAdminForm(event, this)" style="display:inline">
+              <input type="hidden" name="sub_action" value="wg_toggle">
+              <input type="hidden" name="user" value="${escHtml(p.username)}">
+              <input type="hidden" name="enabled" value="${p.enabled ? '0' : '1'}">
+              <button type="submit" class="btn-win sec">${p.enabled ? '⏸' : '▶'}</button>
+            </form>
+            <form onsubmit="handleAdminForm(event, this)" style="display:inline">
+              <input type="hidden" name="sub_action" value="wg_regen">
+              <input type="hidden" name="user" value="${escHtml(p.username)}">
+              <button type="submit" class="btn-win danger" title="${escHtml(t('wg_regen'))}">🔑</button>
+            </form>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    box.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>🔒 ${escHtml(t('wg_srv_h'))}</h2>
+            <small style="color:var(--win-muted)">Interface: <strong>wg0</strong> (${escHtml(wg.server_ip || '10.66.66.1')}/24) — Status: <strong style="color:${wg.active ? 'var(--ok)' : 'var(--danger)'}">${wg.active ? 'ACTIVE' : 'OFF'}</strong></small>
+          </div>
+        </div>
+        <form onsubmit="handleAdminForm(event, this)" class="act-stack">
+          <input type="hidden" name="sub_action" value="wg_settings">
+          <div class="two-col">
+            <div>
+              <small style="color:var(--win-muted)">Endpoint (Public IP / Domain)</small>
+              <input type="text" name="wg_endpoint" value="${escHtml(wg.endpoint || '')}" required>
+            </div>
+            <div>
+              <small style="color:var(--win-muted)">UDP Port</small>
+              <input type="number" name="wg_port" min="1" max="65535" value="${escHtml(wg.port || '51820')}" required>
+            </div>
+            <div>
+              <small style="color:var(--win-muted)">AllowedIPs</small>
+              <input type="text" id="inp-wg-allowed" name="wg_allowed_ips" value="${escHtml(wg.allowed_ips || splitVal)}" required>
+              <div class="preset-grid" style="margin-top:4px">
+                <button type="button" class="preset-btn" onclick="document.getElementById('inp-wg-allowed').value=${JSON.stringify(splitVal)}">${escHtml(t('wg_split'))}</button>
+                <button type="button" class="preset-btn" onclick="document.getElementById('inp-wg-allowed').value='0.0.0.0/0'">${escHtml(t('wg_full'))}</button>
+              </div>
+            </div>
+            <div>
+              <small style="color:var(--win-muted)">DNS (Full tunnel)</small>
+              <input type="text" name="wg_dns" value="${escHtml(wg.dns || '1.1.1.1')}">
+            </div>
+          </div>
+          <div class="act-row" style="margin-top:6px">
+            <button type="submit" class="btn-win">${escHtml(t('btn_save'))}</button>
+          </div>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>${escHtml(t('wg_peers_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:18%"><col style="width:16%"><col style="width:30%"><col style="width:36%"></colgroup>
+          <thead><tr><th>${escHtml(t('th_account'))}</th><th>IP VPN</th><th>Status / Traffic</th><th>${escHtml(t('th_mgmt'))}</th></tr></thead>
+          <tbody>${peerRows}</tbody>
+        </table>
+      </div>`;
+  } else if (tab === 'monitoring') {
+    const mon = d.monitoring || {};
+    const cpuPct = parseFloat(mon.cpu_pct || 0);
+    const ramPct = parseFloat(mon.ram_pct || 0);
+    const swapPct = parseFloat(mon.swap_pct || 0);
+    const sessRows = (mon.sessions || []).map(s => `<tr>
+      <td><code>${escHtml(s.pid)}</code></td>
+      <td><strong>${escHtml(s.user)}</strong> <small style="color:var(--win-muted)">(${escHtml(s.group)})</small></td>
+      <td>${escHtml(s.machine)}</td>
+      <td><span class="tag">${escHtml(s.protocol)}</span></td>
+    </tr>`).join('') || `<tr><td colspan="4" style="text-align:center;color:var(--win-muted)">${escHtml(t('mon_no_sess'))}</td></tr>`;
+
+    const shareRows = (mon.shares || []).map(sh => `<tr>
+      <td><strong>${escHtml(sh.service)}</strong></td>
+      <td><code>${escHtml(sh.pid)}</code></td>
+      <td>${escHtml(sh.machine)}</td>
+      <td><small style="color:var(--win-muted)">${escHtml(sh.connected)}</small></td>
+    </tr>`).join('') || `<tr><td colspan="4" style="text-align:center;color:var(--win-muted)">${escHtml(t('mon_no_sess'))}</td></tr>`;
+
+    box.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi">
+          <span>CPU (${escHtml(mon.cores || 1)} vCPU)</span>
+          <strong>${cpuPct}%</strong>
+          <small style="color:var(--win-muted)">Load: ${escHtml(mon.load || '—')}</small>
+          <div class="bar ${cpuPct>=90?'crit':(cpuPct>=75?'warn':'')}"><div style="width:${Math.min(100, cpuPct)}%"></div></div>
+        </div>
+        <div class="kpi">
+          <span>RAM</span>
+          <strong>${escHtml(mon.ram_used_gb ?? 0)} / ${escHtml(mon.ram_total_gb ?? 0)} GB (${ramPct}%)</strong>
+          <div class="bar ${ramPct>=90?'crit':(ramPct>=80?'warn':'')}"><div style="width:${Math.min(100, ramPct)}%"></div></div>
+        </div>
+        <div class="kpi">
+          <span>Swap</span>
+          <strong>${escHtml(mon.swap_used_gb ?? 0)} / ${escHtml(mon.swap_total_gb ?? 0)} GB (${swapPct}%)</strong>
+          <div class="bar ${swapPct>=80?'warn':''}"><div style="width:${Math.min(100, swapPct)}%"></div></div>
+        </div>
+        <div class="kpi">
+          <span>Uptime</span>
+          <strong>${escHtml(mon.uptime || '—')}</strong>
+          <small style="color:var(--win-muted)">SMB: ${(mon.sessions || []).length} session(s)</small>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>📡 ${escHtml(t('mon_smb_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:14%"><col style="width:28%"><col style="width:36%"><col style="width:22%"></colgroup>
+          <thead><tr><th>PID</th><th>${escHtml(t('th_account'))}</th><th>Machine / IP</th><th>Protocole</th></tr></thead>
+          <tbody>${sessRows}</tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>📂 ${escHtml(t('mon_shares_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:24%"><col style="width:14%"><col style="width:30%"><col style="width:32%"></colgroup>
+          <thead><tr><th>${escHtml(t('btn_share'))}</th><th>PID</th><th>Machine / IP</th><th>Date</th></tr></thead>
+          <tbody>${shareRows}</tbody>
+        </table>
+      </div>`;
+  }
+}
+
+function pickDataMountPath(pathStr) {
+  const inp = document.getElementById('inp-admin-data-dir');
+  if (inp) { inp.value = pathStr; inp.focus(); }
+}
+function pickBackupMountPath(pathStr) {
+  const inp = document.getElementById('inp-admin-backup-dir');
+  if (inp) { inp.value = pathStr; inp.focus(); }
+}
+function openExplorerWindow(initialShare = 'home', initialPath = '', initialTitle = null, useInitialCache = false) {
+  const title = initialTitle || (initialPath ? initialPath.split('/').pop() : (initialShare === 'public' ? 'Public' : `Home (${CUR_USER})`));
+  const meta = createOSWindow({
+    title: `${t('desk_explorer')} — ${title}`,
+    icon: '📁',
+    width: 960,
+    height: 610,
+    type: 'explorer'
+  });
+
+  const tpl = document.getElementById('tpl-explorer-body');
+  meta.bodyEl.appendChild(tpl.content.cloneNode(true));
+  applyTranslations(meta.el);
+
+  const firstTabId = 'tab_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+  const state = {
+    tabs: [{ id: firstTabId, share: initialShare, path: initialPath, title }],
+    activeTabId: firstTabId,
+    data: useInitialCache ? INITIAL_FDATA : { current_share: initialShare, rel_path: initialPath, entries: [] },
+    renderedEntries: [],
+    selectedRels: new Set(),
+    lastSelectedIndex: -1,
+    sortField: localStorage.getItem('win_explorer_sort_field') || 'name',
+    sortDir: localStorage.getItem('win_explorer_sort_dir') || 'asc',
+    viewMode: localStorage.getItem('win_explorer_view') || 'list'
+  };
+  meta.explorerState = state;
+
+  bindExplorerWindowEvents(meta);
+  setWindowExplorerView(meta, state.viewMode);
+
+  if (useInitialCache) renderExplorerWindow(meta, INITIAL_FDATA);
+  else navigateExplorerWindowTab(meta, firstTabId, initialShare, initialPath);
+  return meta;
+}
+
+function bindExplorerWindowEvents(meta) {
+  const b = meta.bodyEl;
+  const st = meta.explorerState;
+
+  b.querySelector('.new-tab-btn').onclick = () => {
+    const tid = 'tab_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+    st.tabs.push({ id: tid, share: 'home', path: '', title: `Home (${CUR_USER})` });
+    st.activeTabId = tid;
+    navigateExplorerWindowTab(meta, tid, 'home', '');
+  };
+
+  b.querySelector('.act-mkdir').onclick = () => { focusOSWindow(meta.id); openModal('modal-mkdir'); };
+  b.querySelector('.act-up-files').onclick = () => { pickerTargetWinId = meta.id; document.getElementById('picker-files').click(); };
+  b.querySelector('.act-up-folder').onclick = () => { pickerTargetWinId = meta.id; document.getElementById('picker-folder').click(); };
+  b.querySelector('.act-cut').onclick = () => { focusOSWindow(meta.id); triggerClipboard('cut'); };
+  b.querySelector('.act-copy').onclick = () => { focusOSWindow(meta.id); triggerClipboard('copy'); };
+  b.querySelector('.act-paste').onclick = () => { focusOSWindow(meta.id); triggerPaste(); };
+  b.querySelector('.act-rename').onclick = () => { focusOSWindow(meta.id); triggerRenameSelected(); };
+  b.querySelector('.act-pin').onclick = () => { focusOSWindow(meta.id); triggerPinSelected(); };
+  b.querySelector('.act-download').onclick = () => { focusOSWindow(meta.id); triggerDownloadSelected(); };
+  b.querySelector('.act-delete').onclick = () => { focusOSWindow(meta.id); triggerDeleteSelected(); };
+
+  b.querySelector('.act-sel-all').onclick = () => { focusOSWindow(meta.id); selectAllItemsInWindow(meta); };
+  b.querySelector('.act-view-list').onclick = () => setWindowExplorerView(meta, 'list');
+  b.querySelector('.act-view-grid').onclick = () => setWindowExplorerView(meta, 'grid');
+  b.querySelector('.act-reload').onclick = () => reloadExplorerWindow(meta);
+
+  b.querySelector('.act-nav-up').onclick = () => {
+    const rel = st.data.rel_path || '';
+    if (!rel) return;
+    const parts = rel.split('/');
+    parts.pop();
+    navigateExplorerWindowTab(meta, st.activeTabId, st.data.current_share, parts.join('/'));
+  };
+
+  b.querySelector('.filter-input').oninput = (e) => {
+    const term = e.target.value.trim().toLowerCase();
+    b.querySelectorAll('.explorer-item').forEach(el => {
+      el.style.display = el.dataset.name.toLowerCase().includes(term) ? '' : 'none';
+    });
+  };
+
+  b.querySelector('.chk-select-all').onchange = (e) => {
+    if (e.target.checked) selectAllItemsInWindow(meta);
+    else clearSelectionInWindow(meta);
+  };
+
+  b.querySelectorAll('th.sortable').forEach(th => {
+    th.onclick = () => {
+      const f = th.dataset.sort;
+      if (st.sortField === f) st.sortDir = st.sortDir === 'asc' ? 'desc' : 'asc';
+      else { st.sortField = f; st.sortDir = (f === 'mtime' || f === 'size') ? 'desc' : 'asc'; }
+      localStorage.setItem('win_explorer_sort_field', st.sortField);
+      localStorage.setItem('win_explorer_sort_dir', st.sortDir);
+      renderExplorerWindow(meta, st.data);
+    };
+  });
+
+  const mainArea = b.querySelector('.explorer-dropzone');
+  mainArea.oncontextmenu = (e) => {
+    if (e.target.closest('.explorer-item')) return;
+    e.preventDefault();
+    focusOSWindow(meta.id);
+    clearSelectionInWindow(meta);
+    const menu = document.getElementById('win-bg-ctx-menu');
+    const cb = getClipboard();
+    const hasCb = cb && cb.items && cb.items.length > 0;
+    const bgPaste = document.getElementById('bg-ctx-paste');
+    bgPaste.style.opacity = hasCb ? '1' : '0.4';
+    bgPaste.style.pointerEvents = hasCb ? 'auto' : 'none';
+    menu.style.display = 'block';
+    menu.style.left = Math.min(e.clientX, window.innerWidth - 260) + 'px';
+    menu.style.top = Math.min(e.clientY, window.innerHeight - 170) + 'px';
+  };
+
+  bindInternalDropTarget(mainArea, () => ({
+    dstShare: st.data.current_share || 'home',
+    dstRel: st.data.rel_path || ''
+  }));
+
+  let dragCounter = 0;
+  mainArea.addEventListener('dragenter', (e) => {
+    if (internalDragItems) return;
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+    dragCounter++;
+    mainArea.classList.add('drag-over');
+  });
+  mainArea.addEventListener('dragover', (e) => {
+    if (internalDragItems) return;
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+  });
+  mainArea.addEventListener('dragleave', (e) => {
+    if (internalDragItems) return;
+    e.preventDefault();
+    dragCounter--;
+    if (dragCounter <= 0) { dragCounter = 0; mainArea.classList.remove('drag-over'); }
+  });
+  mainArea.addEventListener('drop', async (e) => {
+    if (internalDragItems) return;
+    e.preventDefault();
+    dragCounter = 0;
+    mainArea.classList.remove('drag-over');
+    focusOSWindow(meta.id);
+
+    const items = e.dataTransfer?.items;
+    const queue = [];
+    if (items && items.length > 0 && items[0].webkitGetAsEntry) {
+      for (let i = 0; i < items.length; i++) {
+        const entry = items[i].webkitGetAsEntry();
+        if (entry) await traverseEntry(entry, '', queue);
+      }
+    } else if (e.dataTransfer?.files) {
+      for (const f of e.dataTransfer.files) queue.push({ file: f, relPath: f.name });
+    }
+    if (queue.length > 0) await uploadQueueToWindow(meta, queue);
+  });
+
+  const scrollArea = b.querySelector('.files-scroll-area');
+  const lasso = document.getElementById('lasso-box');
+  let isLasso = false, sx = 0, sy = 0, initSel = new Set();
+
+  scrollArea.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest('.explorer-item') || e.target.closest('th') || e.target.closest('input') || e.target.closest('a')) return;
+    hideContextMenus();
+    isLasso = true;
+    sx = e.clientX;
+    sy = e.clientY;
+    if (e.ctrlKey || e.metaKey) initSel = new Set(st.selectedRels);
+    else { st.selectedRels.clear(); initSel = new Set(); syncWindowSelectionUI(meta); }
+
+    lasso.style.left = sx + 'px';
+    lasso.style.top = sy + 'px';
+    lasso.style.width = '0px';
+    lasso.style.height = '0px';
+    lasso.style.display = 'block';
+  });
+
+  const onLassoMove = (e) => {
+    if (!isLasso) return;
+    const left = Math.min(sx, e.clientX);
+    const top = Math.min(sy, e.clientY);
+    const width = Math.abs(e.clientX - sx);
+    const height = Math.abs(e.clientY - sy);
+    lasso.style.left = left + 'px';
+    lasso.style.top = top + 'px';
+    lasso.style.width = width + 'px';
+    lasso.style.height = height + 'px';
+    if (width < 4 && height < 4) return;
+
+    const nextSel = new Set(initSel);
+    const isGrid = b.querySelector('.view-grid').classList.contains('active');
+    const selector = isGrid ? '.view-grid .explorer-item' : '.explorer-tbody .explorer-item';
+    b.querySelectorAll(selector).forEach(el => {
+      if (el.style.display === 'none') return;
+      const r = el.getBoundingClientRect();
+      if (!(r.right < left || r.left > left + width || r.bottom < top || r.top > top + height)) {
+        nextSel.add(el.dataset.rel);
+      }
+    });
+    st.selectedRels = nextSel;
+    syncWindowSelectionUI(meta);
+  };
+  const onLassoUp = () => {
+    if (isLasso) { isLasso = false; lasso.style.display = 'none'; }
+  };
+  window.addEventListener('mousemove', onLassoMove);
+  window.addEventListener('mouseup', onLassoUp);
+  meta.cleanups.push(() => {
+    window.removeEventListener('mousemove', onLassoMove);
+    window.removeEventListener('mouseup', onLassoUp);
+  });
+}
+
+function renderExplorerTabsInWindow(meta) {
+  const st = meta.explorerState;
+  const strip = meta.bodyEl.querySelector('.exp-tabs-strip');
+  strip.innerHTML = '';
+
+  st.tabs.forEach((tab, idx) => {
+    const btn = document.createElement('div');
+    btn.className = 'win-tab' + (tab.id === st.activeTabId ? ' active' : '');
+    btn.title = tab.title;
+    btn.onclick = () => {
+      st.activeTabId = tab.id;
+      navigateExplorerWindowTab(meta, tab.id, tab.share, tab.path);
+    };
+
+    const lbl = document.createElement('span');
+    lbl.className = 'win-tab-title';
+    lbl.textContent = '📁 ' + tab.title;
+    btn.appendChild(lbl);
+
+    if (st.tabs.length > 1) {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'tab-close-btn';
+      closeBtn.textContent = '×';
+      closeBtn.onclick = (e) => {
+        e.stopPropagation();
+        st.tabs.splice(idx, 1);
+        if (st.activeTabId === tab.id) {
+          const nxt = st.tabs[Math.max(0, idx - 1)];
+          st.activeTabId = nxt.id;
+          navigateExplorerWindowTab(meta, nxt.id, nxt.share, nxt.path);
+        } else {
+          renderExplorerTabsInWindow(meta);
+        }
+      };
+      btn.appendChild(closeBtn);
+    }
+    strip.appendChild(btn);
+  });
+}
+
+async function navigateExplorerWindowTab(meta, tabId, share, path) {
+  try {
+    const resp = await fetch(`/?ajax_list=1&share=${encodeURIComponent(share)}&path=${encodeURIComponent(path)}`);
+    const res = await resp.json();
+    if (!res.ok) { showAjaxError(res.error || 'Error'); return; }
+    const st = meta.explorerState;
+    const tab = st.tabs.find(t => t.id === tabId);
+    const shortTitle = res.rel_path ? res.rel_path.split('/').pop() : res.current_label;
+    if (tab) {
+      tab.share = res.current_share;
+      tab.path = res.rel_path;
+      tab.title = shortTitle;
+    }
+    if (tabId === st.activeTabId) {
+      st.data = res;
+      meta.titleEl.textContent = `${t('desk_explorer')} — ${shortTitle}`;
+      meta.taskLabelEl.textContent = `${t('desk_explorer')} — ${shortTitle}`;
+      renderExplorerTabsInWindow(meta);
+      renderExplorerWindow(meta, res);
+    }
+  } catch (e) {
+    showAjaxError('Network error');
+  }
+}
+
+function reloadExplorerWindow(meta) {
+  const st = meta.explorerState;
+  const tab = st.tabs.find(t => t.id === st.activeTabId) || st.tabs[0];
+  navigateExplorerWindowTab(meta, tab.id, tab.share, tab.path);
+}
+
+function reloadAllExplorerWindows() {
+  windowsRegistry.forEach(m => { if (m.type === 'explorer') reloadExplorerWindow(m); });
+}
+
+function renderExplorerWindow(meta, fdata) {
+  const st = meta.explorerState;
+  const b = meta.bodyEl;
+  st.selectedRels.clear();
+  st.lastSelectedIndex = -1;
+  b.querySelector('.filter-input').value = '';
+  applyTranslations(b);
+
+  const curShare = fdata.current_share || 'home';
+  const relPath = fdata.rel_path || '';
+
+  ['name', 'owner', 'mtime', 'type', 'size'].forEach(col => {
+    const th = b.querySelector(`th[data-sort="${col}"]`);
+    const ind = b.querySelector(`.sort-ind-${col}`);
+    if (!th || !ind) return;
+    if (col === st.sortField) {
+      th.classList.add('sort-active');
+      ind.textContent = st.sortDir === 'asc' ? '▲' : '▼';
+    } else {
+      th.classList.remove('sort-active');
+      ind.textContent = '';
+    }
+  });
+
+  const mult = st.sortDir === 'asc' ? 1 : -1;
+  const entries = [...(fdata.entries || [])].sort((a, bItem) => {
+    if (a.is_dir !== bItem.is_dir) return a.is_dir ? -1 : 1;
+    let cmp = 0;
+    if (st.sortField === 'name') cmp = a.name.localeCompare(bItem.name, currentLang, { numeric: true, sensitivity: 'base' });
+    else if (st.sortField === 'owner') cmp = (a.owner || '').localeCompare(bItem.owner || '', currentLang, { sensitivity: 'base' });
+    else if (st.sortField === 'mtime') cmp = (a.mtime_ts || 0) - (bItem.mtime_ts || 0);
+    else if (st.sortField === 'type') cmp = (a.ext || '').localeCompare(bItem.ext || '', currentLang, { sensitivity: 'base' });
+    else if (st.sortField === 'size') cmp = (a.size || 0) - (bItem.size || 0);
+    return cmp * mult;
+  });
+  st.renderedEntries = entries;
+
+  b.querySelector('.drop-target-label').textContent = `→ ${fdata.current_label}${relPath ? '/' + relPath : ''}`;
+  b.querySelector('.act-nav-up').disabled = !relPath;
+
+  const addr = b.querySelector('.address-box');
+  addr.innerHTML = '<span>💻</span>';
+  const hostLink = document.createElement('a');
+  hostLink.textContent = HOSTNAME;
+  hostLink.onclick = () => navigateExplorerWindowTab(meta, st.activeTabId, curShare, '');
+  bindInternalDropTarget(hostLink, () => ({ dstShare: curShare, dstRel: '' }));
+  addr.appendChild(hostLink);
+
+  addr.insertAdjacentHTML('beforeend', '<span style="color:var(--win-muted)">›</span>');
+  const rootLink = document.createElement('a');
+  rootLink.innerHTML = `<strong>${escHtml(fdata.current_label || curShare)}</strong>`;
+  rootLink.onclick = () => navigateExplorerWindowTab(meta, st.activeTabId, curShare, '');
+  bindInternalDropTarget(rootLink, () => ({ dstShare: curShare, dstRel: '' }));
+  addr.appendChild(rootLink);
+
+  let acc = '';
+  relPath.split('/').filter(Boolean).forEach(part => {
+    acc = acc ? `${acc}/${part}` : part;
+    const targetRel = acc;
+    addr.insertAdjacentHTML('beforeend', '<span style="color:var(--win-muted)">›</span>');
+    const segLink = document.createElement('a');
+    segLink.textContent = part;
+    segLink.onclick = () => navigateExplorerWindowTab(meta, st.activeTabId, curShare, targetRel);
+    bindInternalDropTarget(segLink, () => ({ dstShare: curShare, dstRel: targetRel }));
+    addr.appendChild(segLink);
+  });
+
+  const sb = b.querySelector('.shares-sidebar-list');
+  sb.innerHTML = '';
+  (fdata.shares || []).forEach(sh => {
+    const isAct = curShare === sh.key && !relPath;
+    const ico = sh.key === 'home' ? '🏠' : (sh.key === 'public' ? '🌐' : '👥');
+    const a = document.createElement('a');
+    a.className = 'side-item' + (isAct ? ' active' : '');
+    a.innerHTML = `<div class="side-item-left"><span>${ico}</span><span>${escHtml(sh.label)}</span></div>`;
+    a.onclick = () => navigateExplorerWindowTab(meta, st.activeTabId, sh.key, '');
+    a.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); openExplorerWindow(sh.key, '', sh.label); } };
+    bindInternalDropTarget(a, () => ({ dstShare: sh.key, dstRel: '' }));
+    sb.appendChild(a);
+  });
+
+  renderQuickAccessInWindow(meta);
+
+  const uUsedKb = (fdata.user_quota && fdata.user_quota.used_kb) || 0;
+  const uHardKb = (fdata.user_quota && fdata.user_quota.hard_kb) || 0;
+  const uUsedGb = (uUsedKb / 1048576).toFixed(2);
+  const qTextEl = b.querySelector('.sidebar-quota-text');
+  const qBarEl = b.querySelector('.sidebar-quota-bar');
+  const qFillEl = b.querySelector('.sidebar-quota-fill');
+  if (uHardKb > 0) {
+    const uHardGb = Math.round(uHardKb / 1048576);
+    const pct = Math.min(100, Math.round((uUsedKb / uHardKb) * 100));
+    qTextEl.textContent = `${uUsedGb} / ${uHardGb} GB (${pct}%)`;
+    qBarEl.style.display = 'block';
+    qBarEl.className = 'bar sidebar-quota-bar ' + (pct >= 95 ? 'crit' : (pct >= 80 ? 'warn' : ''));
+    qFillEl.style.width = pct + '%';
+  } else {
+    qTextEl.textContent = `${uUsedGb} GB / ${t('unlimited')}`;
+    qBarEl.style.display = 'none';
+  }
+
+  const tbody = b.querySelector('.explorer-tbody');
+  const grid = b.querySelector('.view-grid');
+  tbody.innerHTML = '';
+  grid.innerHTML = '';
+
+  if (relPath) {
+    const pParts = relPath.split('/');
+    pParts.pop();
+    const pRel = pParts.join('/');
+    const trUp = document.createElement('tr');
+    trUp.className = 'file-row';
+    trUp.innerHTML = `<td></td><td colspan="5"><div class="item-name-cell"><span>⬆️</span><a>${escHtml(t('parent_dir'))}</a></div></td>`;
+    const goUp = () => navigateExplorerWindowTab(meta, st.activeTabId, curShare, pRel);
+    trUp.ondblclick = goUp;
+    trUp.querySelector('a').onclick = (e) => { e.stopPropagation(); goUp(); };
+    bindInternalDropTarget(trUp, () => ({ dstShare: curShare, dstRel: pRel }));
+    tbody.appendChild(trUp);
+  }
+
+  entries.forEach((ent, idx) => {
+    const ico = getFileIcon(ent.name, ent.is_dir);
+    const typeLabel = ent.is_dir ? t('dir_type') : `${t('file_type')} ${ent.ext}`;
+    const sizeLabel = ent.is_dir ? '—' : formatBytes(ent.size);
+
+    const tr = document.createElement('tr');
+    tr.className = 'file-row explorer-item';
+    tr.dataset.idx = idx;
+    tr.dataset.rel = ent.rel;
+    tr.dataset.name = ent.name;
+    tr.dataset.isdir = ent.is_dir ? '1' : '0';
+
+    tr.innerHTML = `
+      <td style="text-align:center"><input type="checkbox" class="row-chk"></td>
+      <td><div class="item-name-cell"><span>${ico}</span><a>${escHtml(ent.name)}</a></div></td>
+      <td style="color:var(--win-muted)">👤 ${escHtml(ent.owner || '-')}</td>
+      <td style="color:var(--win-muted)">${escHtml(ent.mtime)}</td>
+      <td style="color:var(--win-muted)">${escHtml(typeLabel)}</td>
+      <td style="color:var(--win-muted)">${escHtml(sizeLabel)}</td>
+    `;
+    bindItemRowEvents(meta, tr, ent, idx);
+    tbody.appendChild(tr);
+
+    const card = document.createElement('div');
+    card.className = 'grid-card explorer-item';
+    card.dataset.idx = idx;
+    card.dataset.rel = ent.rel;
+    card.dataset.name = ent.name;
+    card.dataset.isdir = ent.is_dir ? '1' : '0';
+    card.title = `${ent.name}\n${t('col_owner')}: ${ent.owner}\n${t('col_size')}: ${sizeLabel}`;
+    card.innerHTML = `<div class="big-ico">${ico}</div><div class="grid-lbl">${escHtml(ent.name)}</div>`;
+    bindItemRowEvents(meta, card, ent, idx);
+    grid.appendChild(card);
+  });
+
+  if (!entries.length && !relPath) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--win-muted);padding:34px">${escHtml(t('empty_dir'))}</td></tr>`;
+  }
+
+  syncWindowSelectionUI(meta);
+}
+
+function bindItemRowEvents(meta, el, ent, idx) {
+  const st = meta.explorerState;
+  const curShare = st.data.current_share || 'home';
+  const chk = el.querySelector('.row-chk');
+  const link = el.querySelector('a');
+
+  el.draggable = true;
+  el.addEventListener('dragstart', (e) => {
+    focusOSWindow(meta.id);
+    if (!st.selectedRels.has(ent.rel)) {
+      st.selectedRels.clear();
+      st.selectedRels.add(ent.rel);
+      st.lastSelectedIndex = idx;
+      syncWindowSelectionUI(meta);
+    }
+    const items = getWindowSelectedList(meta);
+    internalDragItems = {
+      srcWinId: meta.id,
+      srcShare: curShare,
+      items
+    };
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData('text/plain', JSON.stringify(internalDragItems));
+  });
+  el.addEventListener('dragend', () => {
+    internalDragItems = null;
+    document.querySelectorAll('.internal-drop-target').forEach(x => x.classList.remove('internal-drop-target'));
+    document.getElementById('desktop-area').classList.remove('desktop-drop-active');
+  });
+
+  if (ent.is_dir) {
+    bindInternalDropTarget(el, () => ({
+      dstShare: curShare,
+      dstRel: ent.rel
+    }));
+  }
+
+  const openAction = () => {
+    if (ent.is_dir) navigateExplorerWindowTab(meta, st.activeTabId, curShare, ent.rel);
+    else if (isTxtFile(ent.name)) openNotepadWithFile(curShare, ent.rel, ent.name);
+    else if (isPreviewable(ent.name)) openViewerWindow(curShare, ent.rel, ent.name);
+    else window.location.href = `/?share=${encodeURIComponent(curShare)}&download_file=${encodeURIComponent(ent.rel)}`;
+  };
+
+  if (link) {
+    link.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openAction(); };
+    link.onauxclick = (e) => {
+      if (e.button === 1 && ent.is_dir) { e.preventDefault(); openExplorerWindow(curShare, ent.rel, ent.name); }
+    };
+  }
+
+  if (chk) {
+    chk.onclick = (e) => {
+      e.stopPropagation();
+      focusOSWindow(meta.id);
+      if (chk.checked) st.selectedRels.add(ent.rel);
+      else st.selectedRels.delete(ent.rel);
+      st.lastSelectedIndex = idx;
+      syncWindowSelectionUI(meta);
+    };
+  }
+
+  el.onclick = (e) => {
+    if (e.target.closest('a') || e.target.closest('input')) return;
+    focusOSWindow(meta.id);
+    if (e.shiftKey && st.lastSelectedIndex >= 0) {
+      const start = Math.min(st.lastSelectedIndex, idx);
+      const end = Math.max(st.lastSelectedIndex, idx);
+      if (!e.ctrlKey && !e.metaKey) st.selectedRels.clear();
+      for (let i = start; i <= end; i++) {
+        if (st.renderedEntries[i]) st.selectedRels.add(st.renderedEntries[i].rel);
+      }
+    } else if (e.ctrlKey || e.metaKey) {
+      if (st.selectedRels.has(ent.rel)) st.selectedRels.delete(ent.rel);
+      else st.selectedRels.add(ent.rel);
+      st.lastSelectedIndex = idx;
+    } else {
+      st.selectedRels.clear();
+      st.selectedRels.add(ent.rel);
+      st.lastSelectedIndex = idx;
+    }
+    syncWindowSelectionUI(meta);
+  };
+
+  el.ondblclick = (e) => {
+    if (e.target.closest('input')) return;
+    openAction();
+  };
+
+  el.oncontextmenu = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    focusOSWindow(meta.id);
+    if (!st.selectedRels.has(ent.rel)) {
+      st.selectedRels.clear();
+      st.selectedRels.add(ent.rel);
+      st.lastSelectedIndex = idx;
+      syncWindowSelectionUI(meta);
+    }
+    showItemContextMenu(e.clientX, e.clientY, meta);
+  };
+}
+
+function bindInternalDropTarget(el, getTargetFn) {
+  el.addEventListener('dragover', (e) => {
+    if (!internalDragItems) return;
+    const tgt = getTargetFn();
+    if (internalDragItems.srcShare === tgt.dstShare) {
+      const invalid = internalDragItems.items.some(it =>
+        it.rel === tgt.dstRel || (it.is_dir && tgt.dstRel.startsWith(it.rel + '/'))
+      );
+      if (invalid) return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
+    el.classList.add('internal-drop-target');
+  });
+
+  el.addEventListener('dragleave', (e) => {
+    if (!el.contains(e.relatedTarget)) el.classList.remove('internal-drop-target');
+  });
+
+  el.addEventListener('drop', async (e) => {
+    el.classList.remove('internal-drop-target');
+    if (!internalDragItems) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const dragData = internalDragItems;
+    internalDragItems = null;
+    const tgt = getTargetFn();
+    const opMode = e.ctrlKey ? 'copy' : 'cut';
+
+    if (dragData.srcShare === tgt.dstShare) {
+      const sameDir = dragData.items.every(it => {
+        const parent = it.rel.includes('/') ? it.rel.slice(0, it.rel.lastIndexOf('/')) : '';
+        return parent === tgt.dstRel;
+      });
+      if (sameDir && opMode === 'cut') return;
+    }
+
+    for (const item of dragData.items) {
+      const res = await postExplorerAction({
+        action: 'ajax_paste',
+        cb_mode: opMode,
+        src_share: dragData.srcShare,
+        src_rel: item.rel,
+        dst_share: tgt.dstShare,
+        dst_path: tgt.dstRel
+      });
+      if (!res.ok) { showAjaxError(res.error || 'Error'); break; }
+    }
+    reloadAllExplorerWindows();
+  });
+}
+
+function getWindowSelectedList(meta) {
+  const st = meta.explorerState;
+  return (st.renderedEntries || []).filter(e => st.selectedRels.has(e.rel));
+}
+
+function syncWindowSelectionUI(meta) {
+  const st = meta.explorerState;
+  const b = meta.bodyEl;
+  const cb = getClipboard();
+  const hasCb = cb && cb.items && cb.items.length > 0;
+  const curShare = st.data.current_share || 'home';
+  const cutSet = new Set((cb && cb.mode === 'cut' && cb.share === curShare) ? cb.items.map(i => i.rel) : []);
+
+  b.querySelectorAll('.explorer-item').forEach(el => {
+    const rel = el.dataset.rel;
+    const isSel = st.selectedRels.has(rel);
+    el.classList.toggle('selected', isSel);
+    el.classList.toggle('cut-ghost', cutSet.has(rel));
+    const chk = el.querySelector('.row-chk');
+    if (chk) chk.checked = isSel;
+  });
+
+  const selList = getWindowSelectedList(meta);
+  const count = selList.length;
+  const totalCount = (st.renderedEntries || []).length;
+
+  const chkAll = b.querySelector('.chk-select-all');
+  if (chkAll) {
+    chkAll.checked = totalCount > 0 && count === totalCount;
+    chkAll.indeterminate = count > 0 && count < totalCount;
+  }
+
+  b.querySelector('.act-cut').disabled = count === 0;
+  b.querySelector('.act-copy').disabled = count === 0;
+  b.querySelector('.act-delete').disabled = count === 0;
+  b.querySelector('.act-rename').disabled = count !== 1;
+  b.querySelector('.act-download').disabled = !(count === 1 && !selList[0].is_dir);
+  b.querySelector('.act-pin').disabled = !selList.some(x => x.is_dir);
+
+  const btnPaste = b.querySelector('.act-paste');
+  btnPaste.disabled = !hasCb;
+  btnPaste.classList.toggle('paste-ready', hasCb);
+
+  let statusTxt = `${totalCount} ${t('items_cnt')}`;
+  if (count > 0) {
+    const filesOnly = selList.filter(x => !x.is_dir);
+    const bytesSum = filesOnly.reduce((acc, x) => acc + (x.size || 0), 0);
+    statusTxt += `  |  ${count} ${count > 1 ? t('selected_many') : t('selected_one')}`;
+    if (bytesSum > 0) statusTxt += ` (${formatBytes(bytesSum)})`;
+  }
+  b.querySelector('.status-count').textContent = statusTxt;
+  b.querySelector('.clipboard-status').textContent = hasCb
+    ? `📋 ${cb.items.length} (${cb.mode === 'cut' ? t('cmd_cut') : t('cmd_copy')})`
+    : t('hint_bar');
+}
+
+function selectAllItemsInWindow(meta) {
+  const st = meta.explorerState;
+  (st.renderedEntries || []).forEach(e => st.selectedRels.add(e.rel));
+  syncWindowSelectionUI(meta);
+}
+
+function selectAllItems() {
+  const meta = getActiveExplorerMeta();
+  if (meta) selectAllItemsInWindow(meta);
+}
+
+function clearSelectionInWindow(meta) {
+  meta.explorerState.selectedRels.clear();
+  meta.explorerState.lastSelectedIndex = -1;
+  syncWindowSelectionUI(meta);
+}
+
+function setWindowExplorerView(meta, mode) {
+  meta.explorerState.viewMode = mode;
+  localStorage.setItem('win_explorer_view', mode);
+  const b = meta.bodyEl;
+  const isGrid = mode === 'grid';
+  b.querySelector('.view-list').style.display = isGrid ? 'none' : 'block';
+  b.querySelector('.view-grid').classList.toggle('active', isGrid);
+  b.querySelector('.act-view-list').classList.toggle('active-toggle', !isGrid);
+  b.querySelector('.act-view-grid').classList.toggle('active-toggle', isGrid);
+}
+
+function reloadActiveExplorer() {
+  const meta = getActiveExplorerMeta();
+  if (meta) reloadExplorerWindow(meta);
+}
+
+function getQuickAccess() {
+  try { return JSON.parse(localStorage.getItem(QA_STORAGE_KEY) || '[]'); }
+  catch (e) { return []; }
+}
+function saveQuickAccess(list) {
+  localStorage.setItem(QA_STORAGE_KEY, JSON.stringify(list));
+  windowsRegistry.forEach(m => { if (m.type === 'explorer') renderQuickAccessInWindow(m); });
+}
+function renderQuickAccessInWindow(meta) {
+  const st = meta.explorerState;
+  const b = meta.bodyEl;
+  const list = getQuickAccess();
+  const sec = b.querySelector('.quick-access-section');
+  const box = b.querySelector('.quick-access-list');
+  box.innerHTML = '';
+  if (!list.length) { sec.style.display = 'none'; return; }
+  sec.style.display = 'block';
+
+  list.forEach(item => {
+    const isAct = st.data.current_share === item.share && (st.data.rel_path || '') === item.path;
+    const row = document.createElement('div');
+    row.className = 'side-item' + (isAct ? ' active' : '');
+    row.title = `${item.share}/${item.path}`;
+    row.innerHTML = `<div class="side-item-left"><span>📁</span><span>${escHtml(item.label)}</span></div>`;
+    row.onclick = () => navigateExplorerWindowTab(meta, st.activeTabId, item.share, item.path);
+    row.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); openExplorerWindow(item.share, item.path, item.label); } };
+    bindInternalDropTarget(row, () => ({ dstShare: item.share, dstRel: item.path }));
+
+    const unpin = document.createElement('button');
+    unpin.type = 'button';
+    unpin.className = 'unpin-btn';
+    unpin.textContent = '×';
+    unpin.onclick = (e) => {
+      e.stopPropagation();
+      saveQuickAccess(getQuickAccess().filter(x => !(x.share === item.share && x.path === item.path)));
+    };
+    row.appendChild(unpin);
+    box.appendChild(row);
+  });
+}
+
+function triggerPinSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const dirs = getWindowSelectedList(meta).filter(x => x.is_dir);
+  if (!dirs.length) return;
+  const curShare = meta.explorerState.data.current_share || 'home';
+  const list = getQuickAccess();
+  dirs.forEach(d => {
+    if (!list.some(x => x.share === curShare && x.path === d.rel)) {
+      list.push({ share: curShare, path: d.rel, label: d.name });
+    }
+  });
+  saveQuickAccess(list);
+  hideContextMenus();
+}
+
+function getClipboard() {
+  try { return JSON.parse(localStorage.getItem(CB_STORAGE_KEY) || 'null'); }
+  catch (e) { return null; }
+}
+function setClipboard(data) {
+  if (!data) localStorage.removeItem(CB_STORAGE_KEY);
+  else localStorage.setItem(CB_STORAGE_KEY, JSON.stringify(data));
+  windowsRegistry.forEach(m => { if (m.type === 'explorer') syncWindowSelectionUI(m); });
+}
+function triggerClipboard(mode) {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (!selList.length) return;
+  setClipboard({
+    mode,
+    share: meta.explorerState.data.current_share || 'home',
+    items: selList.map(x => ({ rel: x.rel, name: x.name, is_dir: x.is_dir }))
+  });
+  hideContextMenus();
+}
+async function triggerPaste() {
+  hideContextMenus();
+  const meta = getActiveExplorerMeta();
+  const cb = getClipboard();
+  if (!meta || !cb || !cb.items || !cb.items.length) return;
+
+  const dstShare = meta.explorerState.data.current_share || 'home';
+  const dstPath = meta.explorerState.data.rel_path || '';
+
+  for (const item of cb.items) {
+    const res = await postExplorerAction({
+      action: 'ajax_paste',
+      cb_mode: cb.mode,
+      src_share: cb.share,
+      src_rel: item.rel,
+      dst_share: dstShare,
+      dst_path: dstPath
+    });
+    if (!res.ok) { showAjaxError(res.error || 'Error'); break; }
+  }
+  if (cb.mode === 'cut') setClipboard(null);
+  reloadAllExplorerWindows();
+}
+
+function showItemContextMenu(x, y, meta) {
+  hideContextMenus();
+  const selList = getWindowSelectedList(meta);
+  if (!selList.length) return;
+  const singleDir = selList.length === 1 && selList[0].is_dir;
+  const cb = getClipboard();
+  const hasCb = cb && cb.items && cb.items.length > 0;
+
+  document.getElementById('ctx-open').style.display = selList.length === 1 ? 'flex' : 'none';
+  document.getElementById('ctx-notepad').style.display = (selList.length === 1 && !selList[0].is_dir && isTextEditable(selList[0].name)) ? 'flex' : 'none';
+  document.getElementById('ctx-newtab').style.display = singleDir ? 'flex' : 'none';
+  document.getElementById('ctx-newwin').style.display = singleDir ? 'flex' : 'none';
+  document.getElementById('ctx-pin').style.display = selList.some(i => i.is_dir) ? 'flex' : 'none';
+  document.getElementById('ctx-rename').style.display = selList.length === 1 ? 'flex' : 'none';
+  document.getElementById('ctx-paste').style.display = hasCb ? 'flex' : 'none';
+
+  const menu = document.getElementById('win-ctx-menu');
+  menu.style.display = 'block';
+  menu.style.left = Math.min(x, window.innerWidth - 260) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - 340) + 'px';
+}
+
+function hideContextMenus() {
+  document.getElementById('win-ctx-menu').style.display = 'none';
+  document.getElementById('win-bg-ctx-menu').style.display = 'none';
+}
+document.addEventListener('click', (e) => { if (!e.target.closest('.ctx-menu')) hideContextMenus(); });
+
+function triggerOpenSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (selList.length !== 1) return;
+  const item = selList[0];
+  const curShare = meta.explorerState.data.current_share || 'home';
+  hideContextMenus();
+  if (item.is_dir) navigateExplorerWindowTab(meta, meta.explorerState.activeTabId, curShare, item.rel);
+  else if (isTxtFile(item.name)) openNotepadWithFile(curShare, item.rel, item.name);
+  else if (isPreviewable(item.name)) openViewerWindow(curShare, item.rel, item.name);
+  else window.location.href = `/?share=${encodeURIComponent(curShare)}&download_file=${encodeURIComponent(item.rel)}`;
+}
+function triggerOpenNewTabSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (selList.length !== 1 || !selList[0].is_dir) return;
+  const curShare = meta.explorerState.data.current_share || 'home';
+  const tid = 'tab_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+  meta.explorerState.tabs.push({ id: tid, share: curShare, path: selList[0].rel, title: selList[0].name });
+  meta.explorerState.activeTabId = tid;
+  hideContextMenus();
+  navigateExplorerWindowTab(meta, tid, curShare, selList[0].rel);
+}
+function triggerOpenNewWindowSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (selList.length !== 1 || !selList[0].is_dir) return;
+  hideContextMenus();
+  openExplorerWindow(meta.explorerState.data.current_share || 'home', selList[0].rel, selList[0].name);
+}
+function triggerDownloadSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (selList.length === 1 && !selList[0].is_dir) {
+    window.location.href = `/?share=${encodeURIComponent(meta.explorerState.data.current_share || 'home')}&download_file=${encodeURIComponent(selList[0].rel)}`;
+  }
+}
+function triggerRenameSelected() {
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (selList.length !== 1) return;
+  document.getElementById('rename-item-rel').value = selList[0].rel;
+  document.getElementById('inp-rename-name').value = selList[0].name;
+  hideContextMenus();
+  openModal('modal-rename');
+}
+async function triggerDeleteSelected() {
+  hideContextMenus();
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+  const selList = getWindowSelectedList(meta);
+  if (!selList.length) return;
+  const msg = selList.length === 1
+    ? t('confirm_del_one').replace('{name}', selList[0].name)
+    : t('confirm_del_many').replace('{count}', selList.length);
+  if (!confirm(msg)) return;
+
+  const curShare = meta.explorerState.data.current_share || 'home';
+  for (const item of selList) {
+    const res = await postExplorerAction({ action: 'ajax_delete', share: curShare, item_rel: item.rel });
+    if (!res.ok) { showAjaxError(res.error || 'Error'); break; }
+  }
+  reloadAllExplorerWindows();
+}
+
+async function postExplorerAction(payloadObj) {
+  const fd = new FormData();
+  fd.append('csrf', CSRF_TOKEN);
+  for (const [k, v] of Object.entries(payloadObj)) fd.append(k, v);
+  const resp = await fetch('/', { method: 'POST', body: fd });
+  return await resp.json();
+}
+async function submitMkdir(e) {
+  e.preventDefault();
+  const meta = getActiveExplorerMeta();
+  const name = document.getElementById('inp-mkdir-name').value.trim();
+  if (!meta || !name) return;
+  const res = await postExplorerAction({
+    action: 'ajax_mkdir',
+    share: meta.explorerState.data.current_share || 'home',
+    path: meta.explorerState.data.rel_path || '',
+    folder_name: name
+  });
+  closeModal('modal-mkdir');
+  if (!res.ok) showAjaxError(res.error || 'Error');
+  else reloadAllExplorerWindows();
+}
+async function submitRename(e) {
+  e.preventDefault();
+  const meta = getActiveExplorerMeta();
+  const itemRel = document.getElementById('rename-item-rel').value;
+  const newName = document.getElementById('inp-rename-name').value.trim();
+  if (!meta || !itemRel || !newName) return;
+  const res = await postExplorerAction({
+    action: 'ajax_rename',
+    share: meta.explorerState.data.current_share || 'home',
+    item_rel: itemRel,
+    new_name: newName
+  });
+  closeModal('modal-rename');
+  if (!res.ok) showAjaxError(res.error || 'Error');
+  else reloadAllExplorerWindows();
+}
+
+async function handlePickerFiles(fileList) {
+  const meta = (pickerTargetWinId && windowsRegistry.get(pickerTargetWinId)) || getActiveExplorerMeta();
+  if (!meta || !fileList || !fileList.length) return;
+  const queue = [];
+  for (const f of fileList) queue.push({ file: f, relPath: f.webkitRelativePath || f.name });
+  await uploadQueueToWindow(meta, queue);
+  document.getElementById('picker-files').value = '';
+  document.getElementById('picker-folder').value = '';
+}
+function traverseEntry(entry, prefix, queue) {
+  return new Promise((resolve) => {
+    if (entry.isFile) {
+      entry.file((file) => { queue.push({ file, relPath: prefix + file.name }); resolve(); }, () => resolve());
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const readAll = () => {
+        reader.readEntries(async (entries) => {
+          if (!entries.length) { resolve(); return; }
+          for (const ent of entries) await traverseEntry(ent, prefix + entry.name + '/', queue);
+          readAll();
+        }, () => resolve());
+      };
+      readAll();
+    } else resolve();
+  });
+}
+async function uploadQueueToWindow(meta, queue) {
+  const b = meta.bodyEl;
+  const prog = b.querySelector('.upload-progress');
+  const txt = b.querySelector('.upload-status-text');
+  const fill = b.querySelector('.upload-bar-fill');
+  prog.style.display = 'block';
+
+  const curShare = meta.explorerState.data.current_share || 'home';
+  const curPath = meta.explorerState.data.rel_path || '';
+
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    txt.textContent = `⏳ (${i + 1}/${queue.length}) : ${item.relPath}`;
+    fill.style.width = Math.round(((i + 1) / queue.length) * 100) + '%';
+
+    const fd = new FormData();
+    fd.append('csrf', CSRF_TOKEN);
+    fd.append('action', 'ajax_upload');
+    fd.append('share', curShare);
+    fd.append('path', curPath);
+    fd.append('rel_file_path', item.relPath);
+    fd.append('file', item.file);
+
+    try {
+      const resp = await fetch('/', { method: 'POST', body: fd });
+      const res = await resp.json();
+      if (!res.ok) { showAjaxError(res.error || `Error: ${item.relPath}`); break; }
+    } catch (err) {
+      showAjaxError(`Network error: ${item.relPath}`);
+      break;
+    }
+  }
+  prog.style.display = 'none';
+  reloadAllExplorerWindows();
+}
+
+function setExplorerTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('win_explorer_theme', theme);
+  document.querySelectorAll('[data-set-theme]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.setTheme === theme);
+  });
+}
+
+async function submitOwnPasswordChange(e, formEl) {
+  e.preventDefault();
+  const msgEl = formEl.querySelector('.own-pass-msg');
+  msgEl.style.display = 'none';
+  const res = await postExplorerAction({
+    action: 'ajax_change_own_pass',
+    old_pass: formEl.querySelector('.inp-own-old-pass').value,
+    new_pass: formEl.querySelector('.inp-own-new-pass').value,
+    confirm_pass: formEl.querySelector('.inp-own-cnf-pass').value
+  });
+  msgEl.style.display = 'block';
+  if (res.ok) {
+    msgEl.style.color = 'var(--ok)';
+    msgEl.textContent = t('pass_ok');
+    formEl.reset();
+  } else {
+    msgEl.style.color = 'var(--danger)';
+    msgEl.textContent = '❌ ' + (res.error || 'Error');
+  }
+}
+
+async function renderDetailedQuotas(container) {
+  if (!container) return;
+  let fdata = INITIAL_FDATA;
+  try {
+    const r = await fetch('/?ajax_list=1&share=home&path=');
+    const j = await r.json();
+    if (j.ok) fdata = j;
+  } catch (e) {}
+
+  let html = '';
+  const uq = fdata.user_quota || { used_kb: 0, hard_kb: 0 };
+  const uUsed = (uq.used_kb / 1048576).toFixed(2);
+  if (uq.hard_kb > 0) {
+    const uHard = Math.round(uq.hard_kb / 1048576);
+    const pct = Math.min(100, Math.round((uq.used_kb / uq.hard_kb) * 100));
+    html += `<div class="quota-detail-row">
+      <div style="display:flex;justify-content:space-between"><strong>🏠 Home (${escHtml(CUR_USER)})</strong><span>${uUsed} / ${uHard} GB (${pct}%)</span></div>
+      <div class="bar ${pct>=95?'crit':(pct>=80?'warn':'')}"><div style="width:${pct}%"></div></div>
+    </div>`;
+  } else {
+    html += `<div class="quota-detail-row"><div style="display:flex;justify-content:space-between"><strong>🏠 Home (${escHtml(CUR_USER)})</strong><span>${uUsed} GB / ${t('unlimited')}</span></div></div>`;
+  }
+
+  (fdata.group_quotas || []).forEach(gq => {
+    const gUsed = (gq.used_kb / 1048576).toFixed(2);
+    if (gq.hard_kb > 0) {
+      const gHard = Math.round(gq.hard_kb / 1048576);
+      const gpct = Math.min(100, Math.round((gq.used_kb / gq.hard_kb) * 100));
+      html += `<div class="quota-detail-row">
+        <div style="display:flex;justify-content:space-between"><strong>👥 ${escHtml(gq.label)}</strong><span>${gUsed} / ${gHard} GB (${gpct}%)</span></div>
+        <div class="bar ${gpct>=95?'crit':(gpct>=80?'warn':'')}"><div style="width:${gpct}%"></div></div>
+      </div>`;
+    } else {
+      html += `<div class="quota-detail-row"><div style="display:flex;justify-content:space-between"><strong>👥 ${escHtml(gq.label)}</strong><span>${gUsed} GB / ${t('unlimited')}</span></div></div>`;
+    }
+  });
+
+  if (fdata.server_disk) {
+    const sd = fdata.server_disk;
+    const spct = sd.total_gb > 0 ? Math.min(100, Math.round((sd.used_gb / sd.total_gb) * 100)) : 0;
+    html += `<div class="quota-detail-row">
+      <div style="display:flex;justify-content:space-between"><strong>🌐 Public (${escHtml(sd.path || '/data')})</strong><span>${sd.used_gb} / ${sd.total_gb} GB (${spct}%)</span></div>
+      <div class="bar"><div style="width:${spct}%"></div></div>
+    </div>`;
+  }
+  container.innerHTML = html;
+}
+
+document.addEventListener('keydown', (e) => {
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+
+  if (focusedWindowId && windowsRegistry.has(focusedWindowId)) {
+    const activeWin = windowsRegistry.get(focusedWindowId);
+    if (activeWin.type === 'calculator' && !activeWin.el.classList.contains('minimized') && activeWin.calcHandler) {
+      const k = e.key;
+      if (/^[0-9+\-*/.,]$/.test(k)) { e.preventDefault(); activeWin.calcHandler(k); return; }
+      if (k === 'Enter' || k === '=') { e.preventDefault(); activeWin.calcHandler('='); return; }
+      if (k === 'Backspace') { e.preventDefault(); activeWin.calcHandler('bs'); return; }
+      if (k === 'Escape') { e.preventDefault(); activeWin.calcHandler('c'); return; }
+    }
+  }
+
+  const meta = getActiveExplorerMeta();
+  if (!meta) return;
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAllItemsInWindow(meta); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); triggerClipboard('copy'); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') { e.preventDefault(); triggerClipboard('cut'); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); triggerPaste(); }
+  else if (e.key === 'F2') { e.preventDefault(); triggerRenameSelected(); }
+  else if (e.key === 'Delete') { e.preventDefault(); triggerDeleteSelected(); }
+  else if (e.key === 'Escape') { clearSelectionInWindow(meta); hideContextMenus(); }
+});
+
+function openModal(id) {
+  document.getElementById(id).classList.add('open');
+  const inp = document.querySelector(`#${id} input[type="text"]`);
+  if (inp) { inp.focus(); inp.select(); }
+}
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function toggleDrawer(btn, drawerSlug) {
+  const row = btn.closest('tr');
+  const target = row.querySelector('.drawer-' + drawerSlug);
+  const wasOpen = target.classList.contains('open');
+  row.querySelectorAll('.drawer').forEach(d => d.classList.remove('open'));
+  if (!wasOpen) target.classList.add('open');
+}
+function setSiblingInputVal(btn, val) {
+  btn.closest('.drawer').querySelector('input[type="number"]').value = val;
+}
+function showAjaxError(msg) {
+  const el = document.getElementById('ajax-flash');
+  el.textContent = '❌ ' + msg;
+  el.style.display = 'block';
+  setTimeout(() => { el.style.display = 'none'; }, 5000);
+}
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 o';
+  const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const val = bytes / Math.pow(1024, i);
+  return (i === 0 ? val : val.toFixed(1)) + ' ' + units[i];
+}
+function getFileIcon(name, isDir) {
+  if (isDir) return '📁';
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  if (['jpg','jpeg','png','gif','webp','svg'].includes(ext)) return '🖼️';
+  if (['mp4','mkv','avi','mov','webm'].includes(ext)) return '🎬';
+  if (['mp3','wav','flac','ogg'].includes(ext)) return '🎵';
+  if (['zip','tar','gz','7z','rar'].includes(ext)) return '📦';
+  if (['pdf'].includes(ext)) return '📕';
+  if (['doc','docx','odt','txt','md'].includes(ext)) return '📝';
+  if (['xls','xlsx','csv','ods'].includes(ext)) return '📊';
+  return '📄';
+}
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function updateClock() {
+  const d = new Date();
+  const locale = currentLang === 'en' ? 'en-GB' : 'fr-FR';
+  const tStr = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  const dStr = d.toLocaleDateString(locale);
+  document.getElementById('taskbar-clock').innerHTML = `${tStr}<br>${dStr}`;
+}
+updateClock();
+setInterval(updateClock, 15000);
+
+applyTranslations(document);
+renderDesktopShortcuts();
+openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) ?>, null, true);
+
+const initFlash = document.getElementById('desktop-flash');
+if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
 </body>
 </html>
