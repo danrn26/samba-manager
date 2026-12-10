@@ -2660,23 +2660,52 @@ function isEpubFile(name) {
 }
 
 async 
-(function mountEpubDeskIcon(){
-  function tryMount(){
-    const host = document.querySelector('#desktop .desktop-icons, #desktop-grid, .desktop-grid, #desktop');
-    if (!host || document.getElementById('epub-studio-desk-btn')) return;
-    const item = document.createElement('div');
-    item.id = 'epub-studio-desk-btn';
-    item.className = 'desktop-icon';
-    item.title = 'EPUB Studio';
-    item.innerHTML = '<div class="desk-ico" style="font-size:2rem;line-height:1">📖</div><div class="desk-lbl" style="font-size:.78rem;margin-top:4px">EPUB Studio</div>';
-    item.addEventListener('dblclick', (e) => { e.stopPropagation(); openEpubEditor('home', '', ''); });
-    item.addEventListener('click', (e) => { e.stopPropagation(); });
-    host.appendChild(item);
+
+<style id="epub-desk-fix-style">
+  #desktop-bg, .desktop-bg, .wallpaper, #wallpaper { pointer-events: none !important; }
+  #desktop, .desktop, #desktop-icons, .desktop-icons, #desktop-grid, .desktop-grid { position: relative; z-index: 1; }
+  .desktop-icon, .desk-icon, [data-desk-icon] { position: relative; z-index: 5 !important; pointer-events: auto !important; cursor: pointer; }
+</style>
+<script id="epub-desk-fix-script">
+(function fixDesktopIconsAndEpub(){
+  function ensureIcon(){
+    const host = document.querySelector('#desktop-icons, .desktop-icons, #desktop-grid, .desktop-grid, #desktop, .desktop');
+    if (!host) return;
+    if (!document.getElementById('epub-studio-desk-btn')) {
+      const ref = host.querySelector('.desktop-icon, .desk-icon, button, div[ondblclick], div[onclick]');
+      const btn = document.createElement(ref && ref.tagName === 'BUTTON' ? 'button' : 'div');
+      btn.id = 'epub-studio-desk-btn';
+      btn.className = ref ? ref.className : 'desktop-icon';
+      btn.style.pointerEvents = 'auto';
+      btn.style.position = 'relative';
+      btn.style.zIndex = '6';
+      btn.innerHTML = '<div class="ico" style="font-size:2rem;line-height:1">📖</div><div class="lbl" style="font-size:.78rem;margin-top:4px">EPUB Studio</div>';
+      const openFn = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof openEpubEditor === 'function') openEpubEditor('home', '', '');
+      };
+      btn.addEventListener('dblclick', openFn);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) openFn(e);
+      });
+      if (ref && ref.parentNode === host) {
+        ref.insertAdjacentElement('afterend', btn);
+      } else {
+        host.appendChild(btn);
+      }
+    }
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tryMount);
-  else tryMount();
-  setTimeout(tryMount, 400);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', ensureIcon);
+  } else {
+    ensureIcon();
+  }
+  setTimeout(ensureIcon, 300);
+  setTimeout(ensureIcon, 1000);
 })();
+</script>
 
 function openEpubEditor(share = 'home', rel = '', name = '') {
   const isNew = !rel;
