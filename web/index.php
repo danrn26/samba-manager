@@ -2659,7 +2659,26 @@ function isEpubFile(name) {
   return /\.epub$/i.test(String(name || ''));
 }
 
-async function openEpubEditor(share = 'home', rel = '', name = '') {
+async 
+(function mountEpubDeskIcon(){
+  function tryMount(){
+    const host = document.querySelector('#desktop .desktop-icons, #desktop-grid, .desktop-grid, #desktop');
+    if (!host || document.getElementById('epub-studio-desk-btn')) return;
+    const item = document.createElement('div');
+    item.id = 'epub-studio-desk-btn';
+    item.className = 'desktop-icon';
+    item.title = 'EPUB Studio';
+    item.innerHTML = '<div class="desk-ico" style="font-size:2rem;line-height:1">📖</div><div class="desk-lbl" style="font-size:.78rem;margin-top:4px">EPUB Studio</div>';
+    item.addEventListener('dblclick', (e) => { e.stopPropagation(); openEpubEditor('home', '', ''); });
+    item.addEventListener('click', (e) => { e.stopPropagation(); });
+    host.appendChild(item);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tryMount);
+  else tryMount();
+  setTimeout(tryMount, 400);
+})();
+
+function openEpubEditor(share = 'home', rel = '', name = '') {
   const isNew = !rel;
   const winKey = isNew ? ('epub_new_' + Date.now()) : ('epub_' + share + '::' + rel);
   const meta = createOSWindow({
