@@ -82,7 +82,7 @@ if (empty($_SESSION['smb_user'])) {
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Login / Connexion — <?= htmlspecialchars($hostname) ?></title>
-<link rel="stylesheet" href="/css/desktop.css?v=3.3.2">
+<link rel="stylesheet" href="/css/desktop.css?v=3.3.6">
 </head>
 <body>
   <div class="win-login">
@@ -1741,8 +1741,8 @@ openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) 
 const initFlash = document.getElementById('desktop-flash');
 if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
-<script src="/js/desktop-core.js?v=3.3.5"></script>
-<script src="/notepad-pro.js?v=3.3.5"></script>
-<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.5"></script><?php endif; ?>
+<script src="/js/desktop-core.js?v=3.3.6"></script>
+<script src="/notepad-pro.js?v=3.3.6"></script>
+<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.6"></script><?php endif; ?>
 </body>
 </html>
