@@ -216,6 +216,59 @@ systemctl enable --now samba-manager-api.service
 sleep 2
 
 echo "👤 [6/6] Creating initial admin user (${ADMIN_USER})..."
+
+# --- Détection endpoint / sous-réseau et remplacement des placeholders ---
+WG_PORT="51820"
+WG_SUBNET="10.66.66"
+WG_HOST="$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 5 https://ifconfig.me 2>/dev/null || ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -n1)"
+WG_HOST="${WG_HOST:-127.0.0.1}"
+WG_ENDPOINT="${WG_HOST}:${WG_PORT}"
+
+python3 - << 'PY_REPL'
+import pathlib, subprocess
+
+replacements = {
+    "__DATA_DIR_PLACEHOLDER__": "/data",
+    "__BACKUP_DIR_PLACEHOLDER__": "/mnt/backup-data",
+    "__ADMIN_USER_PLACEHOLDER__": "${ADMIN_USER}",
+    "__DEFAULT_LANG_PLACEHOLDER__": "${UI_LANG}",
+    "__WG_PORT_PLACEHOLDER__": "${WG_PORT}",
+    "__WG_SUBNET_PLACEHOLDER__": "${WG_SUBNET}",
+    "__WG_ENDPOINT_PLACEHOLDER__": "${WG_ENDPOINT}",
+}
+
+db_py = pathlib.Path("/opt/samba-manager/bin/samba-manager-db.py")
+if db_py.exists():
+    txt = db_py.read_text(encoding="utf-8")
+    for k, v in replacements.items():
+        txt = txt.replace(k, v)
+    db_py.write_text(txt, encoding="utf-8")
+
+wg_conf = pathlib.Path("/etc/wireguard/wg0.conf")
+if wg_conf.exists():
+    wtxt = wg_conf.read_text(encoding="utf-8")
+    wtxt = wtxt.replace("__WG_SUBNET_PLACEHOLDER__", "${WG_SUBNET}")
+    wg_conf.write_text(wtxt, encoding="utf-8")
+
+sql = """
+UPDATE settings SET v = REPLACE(v, '__WG_SUBNET_PLACEHOLDER__', '""" + '${WG_SUBNET}' + """') WHERE v LIKE '%__WG_SUBNET_PLACEHOLDER__%';
+UPDATE settings SET v = REPLACE(v, '__DEFAULT_LANG_PLACEHOLDER__', '""" + '${UI_LANG}' + """') WHERE v LIKE '%__DEFAULT_LANG_PLACEHOLDER__%';
+UPDATE settings SET v = REPLACE(v, '__DATA_DIR_PLACEHOLDER__', '/data') WHERE v LIKE '%__DATA_DIR_PLACEHOLDER__%';
+UPDATE settings SET v = REPLACE(v, '__BACKUP_DIR_PLACEHOLDER__', '/mnt/backup-data') WHERE v LIKE '%__BACKUP_DIR_PLACEHOLDER__%';
+UPDATE settings SET v = '""" + '${WG_ENDPOINT}' + """' WHERE k = 'wg_endpoint';
+UPDATE wg_peers SET ip_address = REPLACE(ip_address, '__WG_SUBNET_PLACEHOLDER__', '""" + '${WG_SUBNET}' + """') WHERE ip_address LIKE '%__WG_SUBNET_PLACEHOLDER__%';
+"""
+subprocess.run(["mysql", "samba_manager", "-e", sql], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+PY_REPL
+
+if ! id "${ADMIN_USER}" >/dev/null 2>&1; then
+  if getent group "${ADMIN_USER}" >/dev/null 2>&1; then
+    useradd -m -g "${ADMIN_USER}" -s /usr/sbin/nologin "${ADMIN_USER}" || true
+  else
+    useradd -m -s /usr/sbin/nologin "${ADMIN_USER}" || true
+  fi
+fi
+
 python3 "${APP_BASE}/bin/samba-manager-db.py" --api-status >/dev/null 2>&1 || true
 python3 "${APP_BASE}/bin/samba-manager-db.py" --api-add-user "${ADMIN_USER}" "${ADMIN_PASS}" "0"
 usermod -aG smbusers "${ADMIN_USER}" || true || true
