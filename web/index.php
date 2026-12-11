@@ -122,7 +122,6 @@ function setLoginLang(l) {
 }
 setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'en');
 </script>
-<?php if (!empty($_SESSION['is_admin'])): ?><script src="/js/admin-panel.js?v=3.3.2"></script><?php endif; ?>
 </body>
 </html>
 <?php
@@ -131,6 +130,7 @@ setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'en');
 
 $cur_user = $_SESSION['smb_user'];
 $is_admin = !empty($_SESSION['is_admin']);
+<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.3"></script><?php endif; ?>
 
 if (isset($_GET['ajax_admin_status'])) {
     header('Content-Type: application/json; charset=utf-8');
@@ -2409,6 +2409,54 @@ function openCalculatorWindow() {
     btn.addEventListener('click', () => handleKey(btn.dataset.k));
   });
   meta.calcHandler = handleKey;
+}
+
+async function renderDetailedQuotas(container) {
+  if (!container) return;
+  let fdata = INITIAL_FDATA;
+  try {
+    const r = await fetch('/?ajax_list=1&share=home&path=');
+    const j = await r.json();
+    if (j.ok) fdata = j;
+  } catch (e) {}
+
+  let html = '';
+  const uq = fdata.user_quota || { used_kb: 0, hard_kb: 0 };
+  const uUsed = (uq.used_kb / 1048576).toFixed(2);
+  if (uq.hard_kb > 0) {
+    const uHard = Math.round(uq.hard_kb / 1048576);
+    const pct = Math.min(100, Math.round((uq.used_kb / uq.hard_kb) * 100));
+    html += `<div class="quota-detail-row">
+      <div style="display:flex;justify-content:space-between"><strong>🏠 Home (${escHtml(CUR_USER)})</strong><span>${uUsed} / ${uHard} GB (${pct}%)</span></div>
+      <div class="bar ${pct>=95?'crit':(pct>=80?'warn':'')}"><div style="width:${pct}%"></div></div>
+    </div>`;
+  } else {
+    html += `<div class="quota-detail-row"><div style="display:flex;justify-content:space-between"><strong>🏠 Home (${escHtml(CUR_USER)})</strong><span>${uUsed} GB / ${t('unlimited')}</span></div></div>`;
+  }
+
+  (fdata.group_quotas || []).forEach(gq => {
+    const gUsed = (gq.used_kb / 1048576).toFixed(2);
+    if (gq.hard_kb > 0) {
+      const gHard = Math.round(gq.hard_kb / 1048576);
+      const gpct = Math.min(100, Math.round((gq.used_kb / gq.hard_kb) * 100));
+      html += `<div class="quota-detail-row">
+        <div style="display:flex;justify-content:space-between"><strong>👥 ${escHtml(gq.label)}</strong><span>${gUsed} / ${gHard} GB (${gpct}%)</span></div>
+        <div class="bar ${gpct>=95?'crit':(gpct>=80?'warn':'')}"><div style="width:${gpct}%"></div></div>
+      </div>`;
+    } else {
+      html += `<div class="quota-detail-row"><div style="display:flex;justify-content:space-between"><strong>👥 ${escHtml(gq.label)}</strong><span>${gUsed} GB / ${t('unlimited')}</span></div></div>`;
+    }
+  });
+
+  if (fdata.server_disk) {
+    const sd = fdata.server_disk;
+    const spct = sd.total_gb > 0 ? Math.min(100, Math.round((sd.used_gb / sd.total_gb) * 100)) : 0;
+    html += `<div class="quota-detail-row">
+      <div style="display:flex;justify-content:space-between"><strong>🌐 Public (${escHtml(sd.path || '/data')})</strong><span>${sd.used_gb} / ${sd.total_gb} GB (${spct}%)</span></div>
+      <div class="bar"><div style="width:${spct}%"></div></div>
+    </div>`;
+  }
+  container.innerHTML = html;
 }
 
 function openSettingsWindow() {
