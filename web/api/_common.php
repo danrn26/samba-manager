@@ -7,7 +7,7 @@ if (!defined('TMP_UPLOAD_DIR')) {
 
 if (!function_exists('call_mgr')) {
     function call_mgr(array $args): array {
-        $sockPath = '/run/samba-manager/mgr.sock';
+        $sockPath = '/run/samba-manager.sock';
         $sock = @stream_socket_client('unix://' . $sockPath, $errno, $errstr, 15);
         if ($sock) {
             fwrite($sock, json_encode(array_values($args)) . "\n");
