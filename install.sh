@@ -303,3 +303,12 @@ echo "📁 Data path   : ${DATA_DIR}"
 echo "💾 Backups     : ${BACKUP_DIR}"
 echo "🔌 Ports       : ${WEB_PORT}/tcp (Web), 445/tcp (SMB), 51820/udp (WireGuard)"
 echo "============================================================"
+
+if systemctl list-unit-files | grep -q "wg-quick@wg0.service"; then
+  mkdir -p /etc/systemd/system/wg-quick@wg0.service.d
+  cat << 'WG_DROPIN' > /etc/systemd/system/wg-quick@wg0.service.d/internet-acl.conf
+[Service]
+ExecStartPost=/usr/bin/python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("m","/opt/samba-manager/bin/samba-manager-db.py"); mod=importlib.util.module_from_spec(s); s.loader.exec_module(mod); c=mod.get_db(); mod.sync_wg_internet_firewall(c); c.close()'
+WG_DROPIN
+  systemctl daemon-reload
+fi
