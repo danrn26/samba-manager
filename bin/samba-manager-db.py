@@ -1,0 +1,2215 @@
+#!/usr/bin/env python3
+import os, sys, json, base64, shutil, tarfile, tempfile, subprocess, datetime, re, pwd, grp
+import pymysql
+
+APP_DIR = "/opt/samba-manager"
+VERSION_FILE = f"{APP_DIR}/VERSION"
+GITHUB_RAW_VERSION_URL = "https://raw.githubusercontent.com/danrn26/samba-manager/main/VERSION"
+
+def get_local_version():
+    try:
+        if os.path.isfile(VERSION_FILE):
+            return open(VERSION_FILE, encoding="utf-8").read().strip() or "3.0.0"
+    except Exception:
+        pass
+    return "3.0.0"
+
+def parse_ver_tuple(v):
+    nums = re.findall(r"\d+", str(v or "0"))
+    return tuple(int(x) for x in nums) if nums else (0,)
+
+def find_git_repo(conn):
+    st = get_settings(conn)
+    cands = []
+    if st.get("git_repo_dir"):
+        cands.append(st["git_repo_dir"].strip())
+    cands.extend(["/root/samba-manager", "/home/dan/samba-manager", "/opt/samba-manager/repo"])
+    for p in cands:
+        if p and os.path.isdir(os.path.join(p, ".git")):
+            return p
+    return ""
+
+def api_check_update(conn):
+    cur_v = get_local_version()
+    repo = find_git_repo(conn)
+    rem_v = ""
+    err = ""
+    if repo:
+        f_res = run(["git", "-c", "safe.directory=*", "-C", repo, "fetch", "origin", "main", "--quiet"])
+        if f_res.returncode == 0:
+            s_res = run(["git", "-c", "safe.directory=*", "-C", repo, "show", "origin/main:VERSION"])
+            if s_res.returncode == 0:
+                rem_v = s_res.stdout.strip()
+        else:
+            err = (f_res.stderr or f_res.stdout or "git fetch error").strip()
+    if not rem_v:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(GITHUB_RAW_VERSION_URL, timeout=6) as resp:
+                rem_v = resp.read().decode("utf-8").strip()
+                err = ""
+        except Exception as e:
+            if not err:
+                err = str(e)
+    upd = bool(rem_v and parse_ver_tuple(rem_v) > parse_ver_tuple(cur_v))
+    return {
+        "current_version": cur_v,
+        "remote_version": rem_v,
+        "update_available": upd,
+        "repo_dir": repo,
+        "error": err if not rem_v else ""
+    }
+
+def api_do_update(conn):
+    repo = find_git_repo(conn)
+    if not repo:
+        raise RuntimeError("Dépôt Git local introuvable (/root/samba-manager ou /home/dan/samba-manager).")
+    p_res = run(["git", "-c", "safe.directory=*", "-C", repo, "pull", "origin", "main"])
+    if p_res.returncode != 0:
+        raise RuntimeError(f"Erreur git pull : {(p_res.stderr or p_res.stdout).strip()}")
+
+    src_ver = os.path.join(repo, "VERSION")
+    if os.path.isfile(src_ver):
+        shutil.copy2(src_ver, VERSION_FILE)
+    src_bin = os.path.join(repo, "bin")
+    if os.path.isdir(src_bin):
+        for fn in os.listdir(src_bin):
+            s = os.path.join(src_bin, fn)
+            if os.path.isfile(s):
+                shutil.copy2(s, os.path.join(BIN_DIR, fn))
+    src_web = os.path.join(repo, "web")
+    if os.path.isdir(src_web):
+        shutil.copytree(src_web, f"{APP_DIR}/web", dirs_exist_ok=True)
+
+    run(["chown", "-R", "www-data:www-data", f"{APP_DIR}/web"])
+    for pyf in ("samba-manager-db.py", "samba-manager-socketd.py"):
+        fp = os.path.join(BIN_DIR, pyf)
+        if os.path.isfile(fp):
+            os.chmod(fp, 0o750)
+    dfree = os.path.join(BIN_DIR, "smb-dfree.sh")
+    if os.path.isfile(dfree):
+        os.chmod(dfree, 0o755)
+
+    new_v = get_local_version()
+    log_audit(conn, "UPDATE", f"v{new_v}", f"Updated from {repo}")
+    subprocess.Popen(
+        ["/bin/bash", "-c", "sleep 1.5 && systemctl restart samba-manager-api.service"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+    )
+    return {"new_version": new_v}
+BIN_DIR = f"{APP_DIR}/bin"
+CFG_FILE = f"{APP_DIR}/config/mariadb.cnf"
+UPLOAD_TMP_DIR = f"{APP_DIR}/tmp"
+
+DEFAULT_DATA_DIR = "/data"
+DEFAULT_BACKUP_DIR = "/mnt/backup-data"
+DEFAULT_ADMIN_USER = "dan"
+DEFAULT_UI_LANG = "fr"
+DEFAULT_WG_PORT = "51820"
+DEFAULT_WG_SUBNET = "10.66.66"
+def detect_server_ip():
+    import subprocess
+    try:
+        res = subprocess.run(["ip", "route", "get", "1.1.1.1"], capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            parts = res.stdout.split()
+            if "src" in parts:
+                idx = parts.index("src")
+                if idx + 1 < len(parts):
+                    ip = parts[idx + 1].strip()
+                    if ip:
+                        return ip.split(":", 1)[0]
+    except Exception:
+        pass
+    try:
+        res_h = subprocess.run(["hostname", "-I"], capture_output=True, text=True, check=False)
+        if res_h.returncode == 0:
+            for tok in res_h.stdout.split():
+                if ":" not in tok and not tok.startswith("127.") and not tok.startswith("10.66.66."):
+                    return tok.strip()
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+
+DEFAULT_WG_ENDPOINT = detect_server_ip()
+GROUP_PREFIX = "smbgrp_"
+WG_DIR = "/etc/wireguard"
+WG_CONF = f"{WG_DIR}/wg0.conf"
+WG_PRIV_FILE = f"{WG_DIR}/server.key"
+WG_PUB_FILE = f"{WG_DIR}/server.pub"
+
+def load_db_conf():
+    cfg = {}
+    with open(CFG_FILE) as f:
+        for line in f:
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.strip().split("=", 1)
+                cfg[k.strip()] = v.strip()
+    return cfg
+
+def get_db():
+    c = load_db_conf()
+    return pymysql.connect(
+        host=c.get("DB_HOST", "127.0.0.1"),
+        port=int(c.get("DB_PORT", 3306)),
+        user=c["DB_USER"],
+        password=c["DB_PASS"],
+        database=c["DB_NAME"],
+        charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=True
+    )
+
+def run(cmd, input_text=None, env=None):
+    return subprocess.run(cmd, input=input_text, env=env, capture_output=True, text=True)
+
+def get_settings(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT k, v FROM settings")
+        return {r["k"]: r["v"] for r in cur.fetchall()}
+
+def get_data_dir(conn):
+    st = get_settings(conn)
+    ddir = st.get("data_dir", DEFAULT_DATA_DIR).strip().rstrip("/")
+    return ddir if ddir and ddir != "/" else DEFAULT_DATA_DIR
+
+def get_backup_dir(conn):
+    st = get_settings(conn)
+    bdir = st.get("backup_dir", DEFAULT_BACKUP_DIR).strip().rstrip("/")
+    return bdir if bdir and bdir != "/" else DEFAULT_BACKUP_DIR
+
+def get_admin_users(conn):
+    st = get_settings(conn)
+    raw = st.get("admin_users", DEFAULT_ADMIN_USER)
+    admins = [x.strip() for x in raw.split(",") if x.strip()]
+    return admins if admins else [DEFAULT_ADMIN_USER]
+
+def get_mount_pt(path=None):
+    p = path or DEFAULT_DATA_DIR
+    if not os.path.exists(p):
+        p = os.path.dirname(p) or "/"
+    out = run(["df", "-P", p]).stdout.splitlines()
+    return out[-1].split()[-1] if len(out) >= 2 else "/"
+
+def format_backup_display_name(raw_name):
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})", raw_name)
+    if m:
+        yyyy, mm, dd, hh, mi = m.groups()
+        return f"backup_{dd}-{mm}-{yyyy}_{hh}-{mi}"
+    m2 = re.search(r"(\d{2}-\d{2}-\d{4}_\d{2}-\d{2})", raw_name)
+    if m2:
+        return f"backup_{m2.group(1)}"
+    return re.sub(r"\.tar\.gz$", "", raw_name)
+
+def log_audit(conn, action, target, details=""):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO audit_logs (action, target, details) VALUES (%s, %s, %s)", (action, target, details))
+        cur.execute("DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 100) t)")
+
+# ==================== WIREGUARD ENGINE ====================
+
+def get_network_stats():
+    ifaces = []
+    try:
+        with open("/proc/net/dev", encoding="utf-8") as f:
+            for line in f.readlines()[2:]:
+                if ":" not in line:
+                    continue
+                name, rest = line.split(":", 1)
+                name = name.strip()
+                vals = rest.split()
+                if name != "lo" and len(vals) >= 9:
+                    ifaces.append({
+                        "iface": name,
+                        "rx_bytes": int(vals[0]),
+                        "tx_bytes": int(vals[8]),
+                    })
+    except Exception:
+        pass
+
+    by_pub = {}
+    by_ip = {}
+    try:
+        conn = get_db()
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT username, public_key, ip_address FROM wg_peers")
+                for row in cur.fetchall():
+                    u = row.get("username") or ""
+                    pk = (row.get("public_key") or "").strip()
+                    ip = (row.get("ip_address") or "").strip()
+                    if pk:
+                        by_pub[pk] = u
+                    if ip:
+                        by_ip[ip] = u
+    except Exception:
+        pass
+
+    peers = []
+    wg_res = run(["wg", "show", "wg0", "dump"])
+    if wg_res.returncode == 0 and wg_res.stdout.strip():
+        lines = wg_res.stdout.strip().splitlines()[1:]
+        for line in lines:
+            cols = line.split("\t")
+            if len(cols) >= 7:
+                pub_key = cols[0].strip()
+                allowed_ips = cols[3].strip()
+                first_ip = allowed_ips.split(",")[0].split("/")[0].strip()
+                username = by_pub.get(pub_key) or by_ip.get(first_ip) or ""
+                peers.append({
+                    "username": username,
+                    "public_key": pub_key,
+                    "allowed_ips": allowed_ips,
+                    "endpoint": cols[2],
+                    "latest_handshake": int(cols[4]) if cols[4].isdigit() else 0,
+                    "rx_bytes": int(cols[5]) if cols[5].isdigit() else 0,
+                    "tx_bytes": int(cols[6]) if cols[6].isdigit() else 0,
+                })
+    return {"interfaces": ifaces, "peers": peers}
+
+def ensure_wg_server_keys():
+    os.makedirs(WG_DIR, exist_ok=True)
+    os.chmod(WG_DIR, 0o700)
+    if not os.path.isfile(WG_PRIV_FILE) or not os.path.isfile(WG_PUB_FILE):
+        priv = run(["wg", "genkey"]).stdout.strip()
+        if not priv:
+            return "", ""
+        pub = run(["wg", "pubkey"], input_text=priv + "\n").stdout.strip()
+        with open(WG_PRIV_FILE, "w") as f:
+            f.write(priv + "\n")
+        os.chmod(WG_PRIV_FILE, 0o600)
+        with open(WG_PUB_FILE, "w") as f:
+            f.write(pub + "\n")
+        os.chmod(WG_PUB_FILE, 0o644)
+        return priv, pub
+    with open(WG_PRIV_FILE) as f:
+        priv = f.read().strip()
+    with open(WG_PUB_FILE) as f:
+        pub = f.read().strip()
+    return priv, pub
+
+def get_default_egress_iface():
+    out = run(["ip", "route", "show", "default"]).stdout.splitlines()
+    for line in out:
+        parts = line.split()
+        if "dev" in parts:
+            idx = parts.index("dev")
+            if idx + 1 < len(parts):
+                return parts[idx + 1]
+    return "eth0"
+
+def allocate_wg_ip(conn, subnet):
+    with conn.cursor() as cur:
+        cur.execute("SELECT ip_address FROM wg_peers")
+        used = {r["ip_address"] for r in cur.fetchall()}
+    for host in range(2, 255):
+        cand = f"{subnet}.{host}"
+        if cand not in used:
+            return cand
+    raise RuntimeError("No free WireGuard IP addresses left in subnet.")
+
+def ensure_wg_peer(conn, username):
+    st = get_settings(conn)
+    subnet = st.get("wg_subnet", DEFAULT_WG_SUBNET)
+    with conn.cursor() as cur:
+        cur.execute("SELECT username FROM wg_peers WHERE username=%s", (username,))
+        if cur.fetchone():
+            return False
+        priv = run(["wg", "genkey"]).stdout.strip()
+        if not priv:
+            return False
+        pub = run(["wg", "pubkey"], input_text=priv + "\n").stdout.strip()
+        psk = run(["wg", "genpsk"]).stdout.strip()
+        ip_addr = allocate_wg_ip(conn, subnet)
+        cur.execute("""
+            INSERT INTO wg_peers (username, private_key, public_key, preshared_key, ip_address, enabled)
+            VALUES (%s, %s, %s, %s, %s, 1)
+        """, (username, priv, pub, psk, ip_addr))
+        return True
+
+def sync_wg_config(conn):
+    priv, _ = ensure_wg_server_keys()
+    if not priv:
+        return
+    st = get_settings(conn)
+    port = st.get("wg_port", DEFAULT_WG_PORT)
+    subnet = st.get("wg_subnet", DEFAULT_WG_SUBNET)
+    iface = get_default_egress_iface()
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT username, public_key, preshared_key, ip_address, enabled FROM wg_peers ORDER BY INET_ATON(ip_address)")
+        peers = cur.fetchall()
+
+    lines = [
+        "[Interface]",
+        f"Address = {subnet}.1/24",
+        f"ListenPort = {port}",
+        f"PrivateKey = {priv}",
+        f"PostUp = iptables -t nat -A POSTROUTING -s {subnet}.0/24 -o {iface} -j MASQUERADE; iptables -A FORWARD -i wg0 -j ACCEPT; iptables -A FORWARD -o wg0 -j ACCEPT",
+        f"PostDown = iptables -t nat -D POSTROUTING -s {subnet}.0/24 -o {iface} -j MASQUERADE; iptables -D FORWARD -i wg0 -j ACCEPT; iptables -D FORWARD -o wg0 -j ACCEPT",
+        ""
+    ]
+    for p in peers:
+        if not p["enabled"]:
+            continue
+        lines.extend([
+            f"# User: {p['username']}",
+            "[Peer]",
+            f"PublicKey = {p['public_key']}",
+            f"PresharedKey = {p['preshared_key']}",
+            f"AllowedIPs = {p['ip_address']}/32",
+            ""
+        ])
+
+    with open(WG_CONF, "w") as f:
+        f.write("\n".join(lines))
+    os.chmod(WG_CONF, 0o600)
+
+    is_active = run(["systemctl", "is-active", "wg-quick@wg0"]).stdout.strip() == "active"
+    if is_active:
+        stripped = run(["wg-quick", "strip", "wg0"])
+        if stripped.returncode == 0 and stripped.stdout.strip():
+            with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+                tf.write(stripped.stdout)
+                tf_path = tf.name
+            try:
+                res = run(["wg", "syncconf", "wg0", tf_path])
+                if res.returncode != 0:
+                    run(["systemctl", "restart", "wg-quick@wg0"])
+            finally:
+                if os.path.exists(tf_path):
+                    os.unlink(tf_path)
+        else:
+            run(["systemctl", "restart", "wg-quick@wg0"])
+    else:
+        run(["systemctl", "enable", "--now", "wg-quick@wg0"])
+
+def sync_wg_internet_firewall(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT ip_address, enabled, internet_access FROM wg_peers")
+        peers = cur.fetchall()
+    for cmd in (
+        ["iptables", "-D", "FORWARD", "-i", "wg0", "-j", "ACCEPT"],
+        ["iptables", "-D", "FORWARD", "-i", "wg0", "-o", "eth0", "-j", "ACCEPT"],
+        ["iptables", "-D", "FORWARD", "-i", "eth0", "-o", "wg0", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        ["iptables", "-D", "FORWARD", "-i", "wg0", "-o", "eth0", "-j", "DROP"],
+    ):
+        while run(cmd).returncode == 0:
+            pass
+    for p in peers:
+        ip = p["ip_address"]
+        for spec in (
+            ["-s", f"{ip}/32", "-i", "wg0", "-o", "eth0", "-j", "ACCEPT"],
+            ["-d", f"{ip}/32", "-i", "eth0", "-o", "wg0", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        ):
+            while run(["iptables", "-D", "FORWARD"] + spec).returncode == 0:
+                pass
+    run(["iptables", "-I", "FORWARD", "1", "-i", "wg0", "-o", "eth0", "-j", "DROP"])
+    for p in peers:
+        if bool(p.get("enabled")) and bool(p.get("internet_access")):
+            ip = p["ip_address"]
+            run(["iptables", "-I", "FORWARD", "1", "-s", f"{ip}/32", "-i", "wg0", "-o", "eth0", "-j", "ACCEPT"])
+            run(["iptables", "-I", "FORWARD", "1", "-d", f"{ip}/32", "-i", "eth0", "-o", "wg0", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"])
+
+def get_wg_live_stats():
+    stats = {}
+    res = run(["wg", "show", "wg0", "dump"])
+    if res.returncode != 0:
+        return stats
+    lines = res.stdout.splitlines()
+    for line in lines[1:]:
+        parts = line.split("\t")
+        if len(parts) >= 8:
+            pub = parts[0]
+            endpoint = parts[2] if parts[2] != "(none)" else ""
+            hs = int(parts[4]) if parts[4].isdigit() else 0
+            rx = int(parts[5]) if parts[5].isdigit() else 0
+            tx = int(parts[6]) if parts[6].isdigit() else 0
+            stats[pub] = {"endpoint": endpoint, "handshake": hs, "rx": rx, "tx": tx}
+    return stats
+
+def api_wg_user_config(conn, username):
+    u = re.sub(r"[^a-zA-Z0-9._-]", "", username or "")
+    if not u:
+        raise RuntimeError("Invalid username.")
+    with conn.cursor() as cur:
+        cur.execute("SELECT username FROM smb_users WHERE username=%s", (u,))
+        if not cur.fetchone():
+            raise RuntimeError("Unknown Samba user.")
+    if ensure_wg_peer(conn, u):
+        sync_wg_config(conn)
+    _, srv_pub = ensure_wg_server_keys()
+    st = get_settings(conn)
+    endpoint = st.get("wg_endpoint", DEFAULT_WG_ENDPOINT).strip()
+    port = st.get("wg_port", DEFAULT_WG_PORT).strip()
+    subnet = st.get("wg_subnet", DEFAULT_WG_SUBNET).strip()
+    dns = st.get("wg_dns", "1.1.1.1").strip()
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM wg_peers WHERE username=%s", (u,))
+        peer = cur.fetchone()
+    if not peer:
+        raise RuntimeError("WireGuard peer not initialized (is wireguard-tools installed?).")
+
+    internet_enabled = bool(peer.get("internet_access"))
+    global_allowed = st.get("wg_allowed_ips", f"{subnet}.0/24").strip()
+    if internet_enabled:
+        allowed_ips = "0.0.0.0/0"
+    else:
+        allowed_ips = f"{subnet}.0/24" if global_allowed == "0.0.0.0/0" else (global_allowed or f"{subnet}.0/24")
+
+    dns_line = f"DNS = {dns}\n" if dns and "0.0.0.0/0" in allowed_ips else ""
+    conf_text = (
+        f"[Interface]\n"
+        f"PrivateKey = {peer['private_key']}\n"
+        f"Address = {peer['ip_address']}/24\n"
+        f"{dns_line}"
+        f"\n"
+        f"[Peer]\n"
+        f"PublicKey = {srv_pub}\n"
+        f"PresharedKey = {peer['preshared_key']}\n"
+        f"Endpoint = {endpoint if str(endpoint).endswith(f':{port}') else f'{endpoint}:{port}'}\n"
+        f"AllowedIPs = {allowed_ips}\n"
+        f"PersistentKeepalive = 25\n"
+    )
+
+    qr_svg = ""
+    qr_res = run(["qrencode", "-t", "SVG", "-m", "2", "--inline"], input_text=conf_text)
+    if qr_res.returncode == 0:
+        qr_svg = qr_res.stdout
+
+    return {
+        "username": u,
+        "enabled": bool(peer["enabled"]),
+        "ip": peer["ip_address"],
+        "server_ip": f"{subnet}.1",
+        "endpoint": endpoint,
+        "port": port,
+        "allowed_ips": allowed_ips,
+        "config_text": conf_text,
+        "qr_svg": qr_svg
+    }
+
+def init_db(conn):
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS smb_users (
+                username VARCHAR(64) PRIMARY KEY,
+                linux_uid INT NULL,
+                quota_gb INT NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS smb_groups (
+                group_name VARCHAR(64) PRIMARY KEY,
+                linux_gid INT NULL,
+                quota_gb INT NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS smb_group_members (
+                group_name VARCHAR(64) NOT NULL,
+                username VARCHAR(64) NOT NULL,
+                PRIMARY KEY (group_name, username)
+            ) ENGINE=InnoDB
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                k VARCHAR(64) PRIMARY KEY,
+                v TEXT NOT NULL
+            ) ENGINE=InnoDB
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS backups (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                stamp VARCHAR(32) UNIQUE NOT NULL,
+                name VARCHAR(128) NOT NULL,
+                backup_type ENUM('auto','manual') NOT NULL DEFAULT 'manual',
+                payload_json LONGTEXT NOT NULL,
+                archive_blob LONGBLOB NOT NULL,
+                conf_bytes INT NOT NULL DEFAULT 0,
+                snap_base VARCHAR(255) NOT NULL DEFAULT '',
+                snap_dir VARCHAR(128) NOT NULL DEFAULT '',
+                data_size VARCHAR(32) NOT NULL DEFAULT '0',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB
+        """)
+        cur.execute("SHOW COLUMNS FROM backups LIKE 'snap_base'")
+        if not cur.fetchone():
+            cur.execute("ALTER TABLE backups ADD COLUMN snap_base VARCHAR(255) NOT NULL DEFAULT '' AFTER conf_bytes")
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                action VARCHAR(64) NOT NULL,
+                target VARCHAR(128) NOT NULL,
+                details TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS wg_peers (
+                username VARCHAR(64) PRIMARY KEY,
+                private_key VARCHAR(128) NOT NULL,
+                public_key VARCHAR(128) NOT NULL,
+                preshared_key VARCHAR(128) NOT NULL,
+                ip_address VARCHAR(32) UNIQUE NOT NULL,
+                enabled TINYINT(1) NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB
+        """)
+        defaults = {
+            "retention_count": "10",
+            "sched_days": "*",
+            "sched_time": "02:30",
+            "data_dir": DEFAULT_DATA_DIR,
+            "backup_dir": DEFAULT_BACKUP_DIR,
+            "admin_users": DEFAULT_ADMIN_USER,
+            "default_lang": DEFAULT_UI_LANG,
+            "wg_endpoint": DEFAULT_WG_ENDPOINT,
+            "wg_port": DEFAULT_WG_PORT,
+            "wg_subnet": DEFAULT_WG_SUBNET,
+            "wg_allowed_ips": f"{DEFAULT_WG_SUBNET}.0/24",
+            "wg_dns": "1.1.1.1"
+        }
+        for k, v in defaults.items():
+            cur.execute("INSERT IGNORE INTO settings (k, v) VALUES (%s, %s)", (k, v))
+    ensure_wg_server_keys()
+    sync_system_to_db(conn)
+    sync_wg_config(conn)
+
+def sync_system_to_db(conn):
+    data_dir = get_data_dir(conn)
+    mp = get_mount_pt(data_dir)
+    run(["quotaon", "-ug", mp])
+    u_quotas = {}
+    for line in run(["repquota", "-u", "-O", "csv", mp]).stdout.splitlines()[1:]:
+        p = [x.strip('"') for x in line.split(",")]
+        if len(p) >= 6 and p[0]:
+            u_quotas[p[0]] = int(round(int(p[5]) / 1048576))
+    g_quotas = {}
+    for line in run(["repquota", "-g", "-O", "csv", mp]).stdout.splitlines()[1:]:
+        p = [x.strip('"') for x in line.split(",")]
+        if len(p) >= 6 and p[0]:
+            g_quotas[p[0]] = int(round(int(p[5]) / 1048576))
+
+    wg_changed = False
+    with conn.cursor() as cur:
+        sys_users = set()
+        for line in run(["pdbedit", "-L"]).stdout.splitlines():
+            if ":" in line:
+                u = line.split(":")[0]
+                sys_users.add(u)
+                uid_str = run(["id", "-u", u]).stdout.strip()
+                uid = int(uid_str) if uid_str.isdigit() else None
+                q_gb = u_quotas.get(u, 0)
+                cur.execute("""
+                    INSERT INTO smb_users (username, linux_uid, quota_gb) VALUES (%s, %s, %s)
+                    ON DUPLICATE KEY UPDATE linux_uid=VALUES(linux_uid), quota_gb=VALUES(quota_gb)
+                """, (u, uid, q_gb))
+                if ensure_wg_peer(conn, u):
+                    wg_changed = True
+        if sys_users:
+            cur.execute("DELETE FROM smb_users WHERE username NOT IN %s", (tuple(sys_users),))
+            cur.execute("DELETE FROM wg_peers WHERE username NOT IN %s", (tuple(sys_users),))
+            if cur.rowcount > 0:
+                wg_changed = True
+        else:
+            cur.execute("DELETE FROM smb_users")
+            cur.execute("DELETE FROM wg_peers")
+
+        sys_groups = set()
+        cur.execute("DELETE FROM smb_group_members")
+        with open("/etc/group") as fg:
+            for line in fg:
+                if line.startswith(GROUP_PREFIX):
+                    parts = line.strip().split(":")
+                    sys_g = parts[0]
+                    short_g = sys_g[len(GROUP_PREFIX):]
+                    sys_groups.add(short_g)
+                    gid = int(parts[2])
+                    q_gb = g_quotas.get(sys_g, 0)
+                    cur.execute("""
+                        INSERT INTO smb_groups (group_name, linux_gid, quota_gb) VALUES (%s, %s, %s)
+                        ON DUPLICATE KEY UPDATE linux_gid=VALUES(linux_gid), quota_gb=VALUES(quota_gb)
+                    """, (short_g, gid, q_gb))
+                    for m in [x for x in parts[3].split(",") if x]:
+                        cur.execute("INSERT IGNORE INTO smb_group_members (group_name, username) VALUES (%s, %s)", (short_g, m))
+        if sys_groups:
+            cur.execute("DELETE FROM smb_groups WHERE group_name NOT IN %s", (tuple(sys_groups),))
+        else:
+            cur.execute("DELETE FROM smb_groups")
+
+    if wg_changed:
+        sync_wg_config(conn)
+
+def ensure_quotas_on_mount(mp):
+    try:
+        with open("/etc/fstab") as f:
+            lines = f.readlines()
+        changed = False
+        new_lines = []
+        for line in lines:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                parts = stripped.split()
+                if len(parts) >= 4 and parts[1] == mp:
+                    opts = parts[3].split(",")
+                    if "usrquota" not in opts:
+                        opts.append("usrquota")
+                        changed = True
+                    if "grpquota" not in opts:
+                        opts.append("grpquota")
+                        changed = True
+                    if changed:
+                        parts[3] = ",".join(opts)
+                        line = "\t".join(parts) + "\n"
+            new_lines.append(line)
+        if changed:
+            shutil.copy2("/etc/fstab", f"/etc/fstab.bak.{datetime.datetime.now().strftime('%F_%H%M%S')}")
+            with open("/etc/fstab", "w") as f:
+                f.writelines(new_lines)
+            run(["systemctl", "daemon-reload"])
+            run(["mount", "-o", "remount", mp])
+    except Exception:
+        pass
+    run(["quotacheck", "-cugm", mp])
+    run(["quotaon", "-ug", mp])
+
+def set_user_quota(username, quota_gb, data_dir=None):
+    mp = get_mount_pt(data_dir)
+    run(["quotaon", "-ug", mp])
+    if quota_gb <= 0:
+        run(["setquota", "-u", username, "0", "0", "0", "0", mp])
+    else:
+        hard_kb = quota_gb * 1024 * 1024
+        soft_kb = int(hard_kb * 95 / 100)
+        run(["setquota", "-u", username, str(soft_kb), str(hard_kb), "0", "0", mp])
+
+def set_group_quota(group_name, quota_gb, data_dir=None):
+    mp = get_mount_pt(data_dir)
+    sys_g = GROUP_PREFIX + group_name
+    run(["quotaon", "-ug", mp])
+    if quota_gb <= 0:
+        run(["setquota", "-g", sys_g, "0", "0", "0", "0", mp])
+    else:
+        hard_kb = quota_gb * 1024 * 1024
+        soft_kb = int(hard_kb * 95 / 100)
+        run(["setquota", "-g", sys_g, str(soft_kb), str(hard_kb), "0", "0", mp])
+
+def apply_systemd_timers(conn):
+    st = get_settings(conn)
+    s_days = st.get("sched_days", "*")
+    s_time = st.get("sched_time", "02:30")
+    if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", s_time):
+        s_time = "02:30"
+    cal = f"*-*-* {s_time}:00" if s_days in ("*", "") else f"{s_days} *-*-* {s_time}:00"
+
+    with open("/etc/systemd/system/samba-auto-backup.service", "w") as f:
+        f.write(f"[Unit]\nDescription=Scheduled Samba & Data backup\n[Service]\nType=oneshot\nExecStart={BIN_DIR}/samba-manager --cron-backup\n")
+    with open("/etc/systemd/system/samba-auto-backup.timer", "w") as f:
+        f.write(f"[Unit]\nDescription=Timer scheduled Samba backup\n[Timer]\nOnCalendar={cal}\nPersistent=true\n[Install]\nWantedBy=timers.target\n")
+
+    run(["systemctl", "disable", "--now", "samba-conf-backup.timer", "samba-data-backup.timer"])
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "--now", "samba-auto-backup.timer"])
+    run(["systemctl", "restart", "samba-auto-backup.timer"])
+
+def refresh_latest_symlink(backup_dir):
+    if not os.path.isdir(backup_dir):
+        return
+    snaps = sorted(
+        [os.path.join(backup_dir, d) for d in os.listdir(backup_dir)
+         if os.path.isdir(os.path.join(backup_dir, d)) and re.match(r"^(auto-|manual-)20\d{2}-", d)],
+        key=os.path.getmtime, reverse=True
+    )
+    latest = os.path.join(backup_dir, "latest")
+    if snaps:
+        if os.path.lexists(latest):
+            os.unlink(latest)
+        os.symlink(snaps[0], latest)
+    elif os.path.lexists(latest):
+        os.unlink(latest)
+
+def purge_planned_backups(conn):
+    st = get_settings(conn)
+    keep_count = max(1, int(st.get("retention_count", 10)))
+    cur_bdir = get_backup_dir(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, snap_base, snap_dir FROM backups WHERE backup_type='auto' ORDER BY id DESC LIMIT 18446744073709551615 OFFSET %s", (keep_count,))
+        for row in cur.fetchall():
+            base = row["snap_base"] or cur_bdir
+            if row["snap_dir"]:
+                p = os.path.join(base, row["snap_dir"])
+                if os.path.isdir(p):
+                    shutil.rmtree(p, ignore_errors=True)
+            cur.execute("DELETE FROM backups WHERE id=%s", (row["id"],))
+    refresh_latest_symlink(cur_bdir)
+
+def run_full_backup(conn, mode="manual"):
+    sync_system_to_db(conn)
+    data_dir = get_data_dir(conn)
+    bdir = get_backup_dir(conn)
+    os.makedirs(bdir, exist_ok=True)
+    now = datetime.datetime.now()
+    stamp = now.strftime("%Y-%m-%d_%H%M%S")
+    arc_name = f"backup_{now.strftime('%d-%m-%Y_%H-%M')}"
+    snap_name = f"{mode}-{stamp}"
+    snap_dest = os.path.join(bdir, snap_name)
+    snap_in_prog = os.path.join(bdir, f".in-progress-{stamp}")
+    latest = os.path.join(bdir, "latest")
+
+    tmp = tempfile.mkdtemp()
+    try:
+        os.makedirs(f"{tmp}/etc_samba", exist_ok=True)
+        os.makedirs(f"{tmp}/accounts", exist_ok=True)
+        shutil.copy2("/etc/samba/smb.conf", f"{tmp}/etc_samba/smb.conf")
+
+        smb_txt_path = f"{tmp}/accounts/smbpasswd.bak"
+        tdb_path = f"{tmp}/accounts/passdb.tdb.bak"
+        run(["pdbedit", "-e", f"smbpasswd:{smb_txt_path}"])
+        run(["pdbedit", "-e", f"tdbsam:{tdb_path}"])
+
+        smbpasswd_txt = ""
+        if os.path.exists(smb_txt_path):
+            with open(smb_txt_path, "r", encoding="utf-8", errors="ignore") as fs_txt:
+                smbpasswd_txt = fs_txt.read()
+
+        tdb_b64 = ""
+        if os.path.exists(tdb_path):
+            with open(tdb_path, "rb") as ft:
+                tdb_b64 = base64.b64encode(ft.read()).decode("ascii")
+
+        with conn.cursor() as cur:
+            cur.execute("SELECT username, linux_uid, quota_gb FROM smb_users")
+            users = cur.fetchall()
+            cur.execute("SELECT group_name, linux_gid, quota_gb FROM smb_groups")
+            groups = cur.fetchall()
+            cur.execute("SELECT group_name, username FROM smb_group_members")
+            members = cur.fetchall()
+
+        with open("/etc/samba/smb.conf") as fs:
+            smb_conf_txt = fs.read()
+
+        group_sections = {}
+        cur_sec, buf = None, []
+        for line in smb_conf_txt.splitlines(keepends=True):
+            m_sec = re.match(r"^\[([^\]]+)\]", line.strip())
+            if m_sec:
+                if cur_sec:
+                    group_sections[cur_sec] = "".join(buf)
+                cur_sec = m_sec.group(1)
+                buf = [line]
+            elif cur_sec:
+                buf.append(line)
+        if cur_sec:
+            group_sections[cur_sec] = "".join(buf)
+
+        payload = {
+            "data_dir": data_dir,
+            "users": users,
+            "groups": groups,
+            "members": members,
+            "smbpasswd_txt": smbpasswd_txt,
+            "passdb_tdb_b64": tdb_b64,
+            "smb_conf": smb_conf_txt,
+            "group_sections": group_sections
+        }
+        with open(f"{tmp}/accounts/metadata.json", "w", encoding="utf-8") as fj:
+            json.dump(payload, fj, indent=2)
+
+        arc_path = f"{tmp}/{arc_name}.tar.gz"
+        with tarfile.open(arc_path, "w:gz") as tar:
+            tar.add(f"{tmp}/etc_samba", arcname="etc_samba")
+            tar.add(f"{tmp}/accounts", arcname="accounts")
+
+        with open(arc_path, "rb") as fa:
+            blob = fa.read()
+
+        cmd = ["rsync", "-a", "--chown=root:root", "--delete", "--exclude=aquota.user", "--exclude=aquota.group", "--exclude=lost+found"]
+        if os.path.islink(latest) and os.path.isdir(latest):
+            cmd.append(f"--link-dest={latest}")
+        cmd.extend([f"{data_dir}/", f"{snap_in_prog}/"])
+
+        os.makedirs(snap_in_prog, exist_ok=True)
+        res = run(cmd)
+        if res.returncode != 0:
+            shutil.rmtree(snap_in_prog, ignore_errors=True)
+            raise RuntimeError(f"rsync error: {res.stderr}")
+
+        os.rename(snap_in_prog, snap_dest)
+        if os.path.lexists(latest):
+            os.unlink(latest)
+        os.symlink(snap_dest, latest)
+
+        data_sz = run(["du", "-sh", snap_dest]).stdout.split()[0]
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO backups (stamp, name, backup_type, payload_json, archive_blob, conf_bytes, snap_base, snap_dir, data_size)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """, (stamp, arc_name, mode, json.dumps(payload), blob, len(blob), bdir, snap_name, data_sz))
+
+        if mode == "auto":
+            purge_planned_backups(conn)
+        log_audit(conn, "BACKUP", arc_name, f"Mode={mode}, Disk={bdir}, Data={data_sz}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def restore_single_samba_account(tmp_dir, username, smb_lines):
+    existing = [l.split(":")[0] for l in run(["pdbedit", "-L"]).stdout.splitlines() if ":" in l]
+    if username not in existing:
+        run(["smbpasswd", "-a", "-n", username])
+    matching = [l for l in smb_lines if l.strip() and l.split(":")[0] == username]
+    if matching:
+        smb_txt_path = f"{tmp_dir}/smbpasswd_{username}.bak"
+        with open(smb_txt_path, "w", encoding="utf-8") as fs_out:
+            fs_out.write(matching[0] + "\n")
+        run(["pdbedit", "-i", f"smbpasswd:{smb_txt_path}"])
+    run(["smbpasswd", "-e", username])
+
+def restore_backup(conn, backup_id, scope="all", target=""):
+    data_dir = get_data_dir(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM backups WHERE id=%s", (backup_id,))
+        row = cur.fetchone()
+    if not row:
+        raise RuntimeError("Backup not found in MariaDB.")
+
+    disp_name = format_backup_display_name(row["name"])
+    payload = json.loads(row["payload_json"])
+    snap_base = row["snap_base"] or get_backup_dir(conn)
+    snap_path = os.path.join(snap_base, row["snap_dir"]) if row["snap_dir"] else ""
+    smb_lines = payload.get("smbpasswd_txt", "").splitlines()
+    old_data_dir = payload.get("data_dir", "/data").rstrip("/")
+
+    tmp = tempfile.mkdtemp()
+    try:
+        run(["systemctl", "stop", "smbd", "nmbd"])
+        run(["groupadd", "-f", "smbusers"])
+        os.makedirs(f"{data_dir}/global", exist_ok=True)
+        os.makedirs(f"{data_dir}/users", exist_ok=True)
+        os.makedirs(f"{data_dir}/groups", exist_ok=True)
+
+        if scope == "user":
+            u_info = next((u for u in payload.get("users", []) if u["username"] == target), None)
+            if not u_info:
+                raise RuntimeError(f"User '{target}' not present in this backup.")
+
+            if run(["id", target]).returncode != 0:
+                uid = u_info.get("linux_uid")
+                if uid and run(["useradd", "-M", "-u", str(uid), "-s", "/usr/sbin/nologin", target]).returncode != 0:
+                    run(["useradd", "-M", "-s", "/usr/sbin/nologin", target])
+            run(["usermod", "-aG", "smbusers", target])
+
+            for m in payload.get("members", []):
+                if m["username"] == target:
+                    sys_g = GROUP_PREFIX + m["group_name"]
+                    if run(["getent", "group", sys_g]).returncode == 0:
+                        run(["usermod", "-aG", sys_g, target])
+
+            restore_single_samba_account(tmp, target, smb_lines)
+            set_user_quota(target, int(u_info.get("quota_gb", 0)), data_dir)
+
+            u_dir = f"{data_dir}/users/{target}"
+            os.makedirs(u_dir, exist_ok=True)
+            src_u_dir = f"{snap_path}/users/{target}"
+            if snap_path and os.path.isdir(src_u_dir):
+                run(["rsync", "-a", "--delete", f"{src_u_dir}/", f"{u_dir}/"])
+            run(["chown", "-R", f"{target}:{target}", u_dir])
+            os.chmod(u_dir, 0o700)
+            log_audit(conn, "RESTORE_USER", target, f"Restored from {disp_name}")
+
+        elif scope in ("public", "commun"):
+            g_dir = f"{data_dir}/global"
+            os.makedirs(g_dir, exist_ok=True)
+            src_g_dir = f"{snap_path}/global"
+            if snap_path and os.path.isdir(src_g_dir):
+                run(["rsync", "-a", "--delete", f"{src_g_dir}/", f"{g_dir}/"])
+            run(["chown", "-R", "root:smbusers", g_dir])
+            run(["chmod", "2775", g_dir])
+            log_audit(conn, "RESTORE_PUBLIC", f"Public ({data_dir}/global)", f"Restored from {disp_name}")
+
+        elif scope == "group":
+            g_info = next((g for g in payload.get("groups", []) if g["group_name"] == target), None)
+            if not g_info:
+                raise RuntimeError(f"Group '{target}' not present in this backup.")
+
+            sys_g = GROUP_PREFIX + target
+            if run(["getent", "group", sys_g]).returncode != 0:
+                gid = g_info.get("linux_gid")
+                if gid and run(["groupadd", "-g", str(gid), sys_g]).returncode != 0:
+                    run(["groupadd", sys_g])
+
+            for m in payload.get("members", []):
+                if m["group_name"] == target and run(["id", m["username"]]).returncode == 0:
+                    run(["usermod", "-aG", sys_g, m["username"]])
+
+            set_group_quota(target, int(g_info.get("quota_gb", 0)), data_dir)
+
+            with open("/etc/samba/smb.conf") as fs:
+                cur_conf = fs.read()
+            if f"[{target}]" not in cur_conf:
+                sec_txt = payload.get("group_sections", {}).get(target)
+                if not sec_txt:
+                    sec_txt = f"\n[{target}]\n   comment = Group Share {target}\n   path = {data_dir}/groups/{target}\n   browseable = yes\n   read only = no\n   valid users = +{sys_g}\n   force group = {sys_g}\n   create mask = 0660\n   directory mask = 2770\n   dfree command = {BIN_DIR}/smb-dfree.sh\n   dfree cache time = 30\n"
+                else:
+                    sec_txt = sec_txt.replace(f"path = {old_data_dir}/", f"path = {data_dir}/")
+                with open("/etc/samba/smb.conf", "a") as fs:
+                    fs.write("\n" + sec_txt.replace("valid users = @smbgrp_", "valid users = +smbgrp_"))
+
+            g_dir = f"{data_dir}/groups/{target}"
+            os.makedirs(g_dir, exist_ok=True)
+            src_g_dir = f"{snap_path}/groups/{target}"
+            if snap_path and os.path.isdir(src_g_dir):
+                run(["rsync", "-a", "--delete", f"{src_g_dir}/", f"{g_dir}/"])
+            run(["chown", "-R", f"root:{sys_g}", g_dir])
+            run(["chmod", "-R", "2770", g_dir])
+            log_audit(conn, "RESTORE_GROUP", target, f"Restored from {disp_name}")
+
+        else:
+            for g in payload.get("groups", []):
+                gname = g["group_name"]
+                sys_g = GROUP_PREFIX + gname
+                if run(["getent", "group", sys_g]).returncode != 0:
+                    gid = g.get("linux_gid")
+                    if gid and run(["groupadd", "-g", str(gid), sys_g]).returncode != 0:
+                        run(["groupadd", sys_g])
+                gdir = f"{data_dir}/groups/{gname}"
+                os.makedirs(gdir, exist_ok=True)
+                set_group_quota(gname, int(g.get("quota_gb", 0)), data_dir)
+
+            for u in payload.get("users", []):
+                uname = u["username"]
+                if run(["id", uname]).returncode != 0:
+                    uid = u.get("linux_uid")
+                    if uid and run(["useradd", "-M", "-u", str(uid), "-s", "/usr/sbin/nologin", uname]).returncode != 0:
+                        run(["useradd", "-M", "-s", "/usr/sbin/nologin", uname])
+                run(["usermod", "-aG", "smbusers", uname])
+                udir = f"{data_dir}/users/{uname}"
+                os.makedirs(udir, exist_ok=True)
+                restore_single_samba_account(tmp, uname, smb_lines)
+                set_user_quota(uname, int(u.get("quota_gb", 0)), data_dir)
+
+            for m in payload.get("members", []):
+                sys_g = GROUP_PREFIX + m["group_name"]
+                if run(["id", m["username"]]).returncode == 0 and run(["getent", "group", sys_g]).returncode == 0:
+                    run(["usermod", "-aG", sys_g, m["username"]])
+
+            if payload.get("smb_conf"):
+                shutil.copy2("/etc/samba/smb.conf", f"/etc/samba/smb.conf.pre-restore.{datetime.datetime.now().strftime('%F_%H%M%S')}")
+                fixed_conf = (
+                    payload["smb_conf"]
+                    .replace("valid users = @smbgrp_", "valid users = +smbgrp_")
+                    .replace("/usr/local/bin/smb-dfree.sh", f"{BIN_DIR}/smb-dfree.sh")
+                    .replace("[Commun]", "[Public]")
+                    .replace(f"path = {old_data_dir}/", f"path = {data_dir}/")
+                )
+                with open("/etc/samba/smb.conf", "w") as fs:
+                    fs.write(fixed_conf)
+
+            if snap_path and os.path.isdir(snap_path):
+                run([
+                    "rsync", "-a", "--delete",
+                    "--exclude=aquota.user", "--exclude=aquota.group", "--exclude=lost+found",
+                    f"{snap_path}/", f"{data_dir}/"
+                ])
+
+            run(["chown", "root:smbusers", f"{data_dir}/global"])
+            run(["chmod", "2775", f"{data_dir}/global"])
+            for u in os.listdir(f"{data_dir}/users"):
+                p = f"{data_dir}/users/{u}"
+                if os.path.isdir(p) and run(["id", u]).returncode == 0:
+                    run(["chown", "-R", f"{u}:{u}", p])
+                    os.chmod(p, 0o700)
+            for g in os.listdir(f"{data_dir}/groups"):
+                p = f"{data_dir}/groups/{g}"
+                sys_g = GROUP_PREFIX + g
+                if os.path.isdir(p) and run(["getent", "group", sys_g]).returncode == 0:
+                    run(["chown", "-R", f"root:{sys_g}", p])
+                    run(["chmod", "-R", "2770", p])
+
+            log_audit(conn, "RESTORE_ALL", disp_name, f"Full restore (Accounts + Groups + {data_dir})")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        run(["systemctl", "start", "smbd", "nmbd"])
+        run(["systemctl", "restart", "wsdd-server", "avahi-daemon"])
+    sync_system_to_db(conn)
+
+def auth_samba_user(conn, username, password):
+    u = re.sub(r"[^a-zA-Z0-9._-]", "", username or "")
+    if not u or not password:
+        return {"ok": False, "error": "Empty username or password."}
+    with conn.cursor() as cur:
+        cur.execute("SELECT username FROM smb_users WHERE username=%s", (u,))
+        if not cur.fetchone():
+            return {"ok": False, "error": "Unknown Samba account."}
+    env = os.environ.copy()
+    env["PASSWD"] = password
+    res = subprocess.run(
+        ["smbclient", "//127.0.0.1/Public", "-U", u, "-c", "exit"],
+        env=env, capture_output=True, text=True, timeout=10
+    )
+    if res.returncode != 0:
+        return {"ok": False, "error": "Invalid Samba password."}
+    admins = get_admin_users(conn)
+    return {"ok": True, "user": u, "is_admin": u in admins}
+
+def api_user_change_own_password(conn, username, old_pass, new_pass):
+    u = re.sub(r"[^a-zA-Z0-9._-]", "", username or "")
+    if not u or not old_pass or not new_pass:
+        raise RuntimeError("All password fields are required.")
+    if len(new_pass) < 4:
+        raise RuntimeError("New password must be at least 4 characters.")
+    chk = auth_samba_user(conn, u, old_pass)
+    if not chk.get("ok"):
+        raise RuntimeError("Current password is incorrect.")
+    res = run(["smbpasswd", "-s", u], input_text=f"{new_pass}\n{new_pass}\n")
+    if res.returncode != 0:
+        raise RuntimeError(f"smbpasswd error: {res.stderr or res.stdout}")
+    log_audit(conn, "USER_PASSWD", u, "Password changed by user")
+
+def get_user_allowed_roots(conn, username):
+    data_dir = get_data_dir(conn)
+    u = re.sub(r"[^a-zA-Z0-9._-]", "", username)
+    with conn.cursor() as cur:
+        cur.execute("SELECT username FROM smb_users WHERE username=%s", (u,))
+        if not cur.fetchone():
+            raise RuntimeError("Unauthorized user.")
+        cur.execute("SELECT group_name FROM smb_group_members WHERE username=%s ORDER BY group_name", (u,))
+        grps = [r["group_name"] for r in cur.fetchall()]
+
+    u_dir = f"{data_dir}/users/{u}"
+    os.makedirs(u_dir, exist_ok=True)
+    pw = pwd.getpwnam(u)
+    os.chown(u_dir, pw.pw_uid, pw.pw_gid)
+    os.chmod(u_dir, 0o700)
+
+    roots = {
+        "home": {"key": "home", "label": f"Home ({u})", "base": u_dir, "group": None},
+        "public": {"key": "public", "label": "Public", "base": f"{data_dir}/global", "group": "smbusers"}
+    }
+    for g in grps:
+        g_dir = f"{data_dir}/groups/{g}"
+        if os.path.isdir(g_dir):
+            roots[f"group:{g}"] = {
+                "key": f"group:{g}",
+                "label": f"Group: {g}",
+                "base": g_dir,
+                "group": f"{GROUP_PREFIX}{g}"
+            }
+    return roots
+
+def normalize_share_key(share_key):
+    return "public" if share_key == "commun" else share_key
+
+def resolve_safe_path(conn, username, share_key, rel_path):
+    share_key = normalize_share_key(share_key)
+    roots = get_user_allowed_roots(conn, username)
+    if share_key not in roots:
+        raise RuntimeError("Access denied to this share.")
+    info = roots[share_key]
+    base_real = os.path.realpath(info["base"])
+    clean_rel = (rel_path or "").strip().lstrip("/")
+    if ".." in clean_rel.split("/"):
+        raise RuntimeError("Invalid relative path.")
+    target_path = os.path.realpath(os.path.join(base_real, clean_rel))
+    if target_path != base_real and not target_path.startswith(base_real + os.sep):
+        raise RuntimeError("Path traversal blocked.")
+    return info, base_real, target_path
+
+def run_as_user_task(username, group_name, action_fn):
+    pw = pwd.getpwnam(username)
+    uid = pw.pw_uid
+    gid = grp.getgrnam(group_name).gr_gid if group_name else pw.pw_gid
+    supp_groups = [g.gr_gid for g in grp.getgrall() if username in g.gr_mem]
+    if pw.pw_gid not in supp_groups:
+        supp_groups.append(pw.pw_gid)
+    if gid not in supp_groups:
+        supp_groups.append(gid)
+
+    r_fd, w_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r_fd)
+        try:
+            os.setgroups(supp_groups)
+            os.setgid(gid)
+            os.setuid(uid)
+            os.umask(0o007 if group_name else 0o077)
+            action_fn()
+            os.write(w_fd, b"OK")
+        except Exception as e:
+            os.write(w_fd, f"ERR:{e}".encode("utf-8", errors="replace"))
+        finally:
+            os.close(w_fd)
+            os._exit(0)
+    else:
+        os.close(w_fd)
+        out = b""
+        while True:
+            chunk = os.read(r_fd, 4096)
+            if not chunk:
+                break
+            out += chunk
+        os.close(r_fd)
+        os.waitpid(pid, 0)
+        msg = out.decode("utf-8", errors="replace")
+        if msg != "OK":
+            raise RuntimeError(msg.replace("ERR:", "", 1) or "Disk write error (quota exceeded?)")
+
+def sanitize_segment(name):
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (name or "").strip()).strip(".")
+
+def get_owner_name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+def api_files_list(conn, username, share_key, rel_path):
+    data_dir = get_data_dir(conn)
+    share_key = normalize_share_key(share_key)
+    roots = get_user_allowed_roots(conn, username)
+    if share_key not in roots:
+        share_key = "home"
+    info, base_real, target_path = resolve_safe_path(conn, username, share_key, rel_path)
+    if not os.path.isdir(target_path):
+        target_path = base_real
+    norm_rel = "" if target_path == base_real else os.path.relpath(target_path, base_real).replace(os.sep, "/")
+
+    entries = []
+    for name in sorted(os.listdir(target_path), key=lambda x: (not os.path.isdir(os.path.join(target_path, x)), x.lower())):
+        if name in ("aquota.user", "aquota.group", "lost+found"):
+            continue
+        full = os.path.join(target_path, name)
+        try:
+            st = os.stat(full)
+            is_dir = os.path.isdir(full)
+            ext = "" if is_dir else (os.path.splitext(name)[1].lstrip(".").upper() or "FILE")
+            entries.append({
+                "name": name,
+                "owner": get_owner_name(st.st_uid),
+                "is_dir": is_dir,
+                "ext": ext,
+                "size": 0 if is_dir else st.st_size,
+                "mtime": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M"),
+                "mtime_ts": int(st.st_mtime),
+                "rel": f"{norm_rel}/{name}".lstrip("/")
+            })
+        except OSError:
+            continue
+
+    mp = get_mount_pt(data_dir)
+    u_quota = {"used_kb": 0, "soft_kb": 0, "hard_kb": 0}
+    for line in run(["repquota", "-u", "-O", "csv", mp]).stdout.splitlines()[1:]:
+        p = [x.strip('"') for x in line.split(",")]
+        if len(p) >= 6 and p[0] == username:
+            u_quota = {"used_kb": int(p[3]), "soft_kb": int(p[4]), "hard_kb": int(p[5])}
+
+    g_quotas_map = {}
+    for line in run(["repquota", "-g", "-O", "csv", mp]).stdout.splitlines()[1:]:
+        p = [x.strip('"') for x in line.split(",")]
+        if len(p) >= 6 and p[0]:
+            g_quotas_map[p[0]] = {"used_kb": int(p[3]), "hard_kb": int(p[5])}
+
+    group_quotas = []
+    for k, r_info in roots.items():
+        if k.startswith("group:"):
+            g_short = k.split(":", 1)[1]
+            gq = g_quotas_map.get(r_info["group"], {"used_kb": 0, "hard_kb": 0})
+            group_quotas.append({
+                "group": g_short,
+                "label": r_info["label"],
+                "used_kb": gq["used_kb"],
+                "hard_kb": gq["hard_kb"]
+            })
+
+    d_tot, d_used, d_free = shutil.disk_usage(data_dir) if os.path.exists(data_dir) else (0, 0, 0)
+
+    return {
+        "user": username,
+        "data_dir": data_dir,
+        "shares": [{"key": k, "label": v["label"]} for k, v in roots.items()],
+        "current_share": share_key,
+        "current_label": info["label"],
+        "rel_path": norm_rel,
+        "entries": entries,
+        "user_quota": u_quota,
+        "group_quotas": group_quotas,
+        "server_disk": {
+            "path": data_dir,
+            "total_gb": round(d_tot / (1024**3), 1),
+            "used_gb": round(d_used / (1024**3), 1),
+            "free_gb": round(d_free / (1024**3), 1)
+        }
+    }
+
+def api_files_mkdir(conn, username, share_key, rel_path, folder_name):
+    clean_name = sanitize_segment(folder_name)
+    if not clean_name:
+        raise RuntimeError("Invalid folder name.")
+    info, _, parent_dir = resolve_safe_path(conn, username, share_key, rel_path)
+    new_dir = os.path.join(parent_dir, clean_name)
+    if os.path.exists(new_dir):
+        raise RuntimeError("An item with this name already exists.")
+    def _do():
+        os.makedirs(new_dir, exist_ok=False)
+        if info["group"]:
+            os.chmod(new_dir, 0o2775 if info["group"] == "smbusers" else 0o2770)
+        else:
+            os.chmod(new_dir, 0o700)
+    run_as_user_task(username, info["group"], _do)
+    log_audit(conn, "WEB_MKDIR", f"{info['label']}/{clean_name}", f"By {username}")
+
+def api_files_rename(conn, username, share_key, item_rel_path, new_name):
+    clean_new = sanitize_segment(new_name)
+    if not clean_new:
+        raise RuntimeError("Invalid new name.")
+    if not (item_rel_path or "").strip().strip("/"):
+        raise RuntimeError("Cannot rename share root.")
+    info, base_real, old_path = resolve_safe_path(conn, username, share_key, item_rel_path)
+    if old_path == base_real or not os.path.exists(old_path):
+        raise RuntimeError("Item not found.")
+    new_path = os.path.join(os.path.dirname(old_path), clean_new)
+    if new_path == old_path:
+        return
+    if os.path.exists(new_path):
+        raise RuntimeError("An item with this name already exists.")
+    def _do():
+        os.rename(old_path, new_path)
+    run_as_user_task(username, info["group"], _do)
+    log_audit(conn, "WEB_RENAME", f"{item_rel_path} -> {clean_new}", f"By {username}")
+
+def api_files_paste(conn, username, mode, src_share, src_rel, dst_share, dst_rel):
+    if mode not in ("copy", "cut"):
+        raise RuntimeError("Invalid clipboard mode.")
+    if not (src_rel or "").strip().strip("/"):
+        raise RuntimeError("Cannot copy or cut share root.")
+    src_info, src_base, src_path = resolve_safe_path(conn, username, src_share, src_rel)
+    dst_info, _, dst_dir = resolve_safe_path(conn, username, dst_share, dst_rel)
+
+    if src_path == src_base or not os.path.exists(src_path):
+        raise RuntimeError("Source item not found.")
+    if not os.path.isdir(dst_dir):
+        raise RuntimeError("Destination folder not found.")
+    if os.path.isdir(src_path) and (dst_dir == src_path or dst_dir.startswith(src_path + os.sep)):
+        raise RuntimeError("Cannot move or paste a folder into itself.")
+
+    base_name = os.path.basename(src_path)
+    dest_path = os.path.join(dst_dir, base_name)
+
+    if os.path.exists(dest_path):
+        if mode == "cut" and dest_path == src_path:
+            return
+        stem, ext = os.path.splitext(base_name) if os.path.isfile(src_path) else (base_name, "")
+        idx = 1
+        while True:
+            suffix = " - Copy" if idx == 1 else f" - Copy ({idx})"
+            candidate = os.path.join(dst_dir, f"{stem}{suffix}{ext}")
+            if not os.path.exists(candidate):
+                dest_path = candidate
+                break
+            idx += 1
+
+    dir_mode = 0o2775 if dst_info["group"] == "smbusers" else (0o2770 if dst_info["group"] else 0o700)
+    file_mode = 0o664 if dst_info["group"] == "smbusers" else (0o660 if dst_info["group"] else 0o600)
+
+    def _fix_perms_recursive(root_p):
+        if os.path.isdir(root_p):
+            os.chmod(root_p, dir_mode)
+            for r, dirs, files in os.walk(root_p):
+                for d in dirs:
+                    os.chmod(os.path.join(r, d), dir_mode)
+                for f in files:
+                    os.chmod(os.path.join(r, f), file_mode)
+        else:
+            os.chmod(root_p, file_mode)
+
+    def _do_copy():
+        if os.path.isdir(src_path):
+            shutil.copytree(src_path, dest_path)
+        else:
+            shutil.copy2(src_path, dest_path)
+        _fix_perms_recursive(dest_path)
+
+    if src_info["group"] != dst_info["group"] and (src_info["group"] is None or dst_info["group"] is None):
+        os.makedirs(UPLOAD_TMP_DIR, exist_ok=True)
+        os.chmod(UPLOAD_TMP_DIR, 0o775)
+        bridge = os.path.join(UPLOAD_TMP_DIR, "cb_" + os.urandom(12).hex())
+        try:
+            if os.path.isdir(src_path):
+                shutil.copytree(src_path, bridge)
+            else:
+                shutil.copy2(src_path, bridge)
+            pw = pwd.getpwnam(username)
+            os.chown(bridge, pw.pw_uid, pw.pw_gid)
+            for r, dirs, files in os.walk(bridge):
+                for x in dirs + files:
+                    os.chown(os.path.join(r, x), pw.pw_uid, pw.pw_gid)
+
+            def _do_from_bridge():
+                if os.path.isdir(bridge):
+                    shutil.copytree(bridge, dest_path)
+                else:
+                    shutil.copy2(bridge, dest_path)
+                _fix_perms_recursive(dest_path)
+
+            run_as_user_task(username, dst_info["group"], _do_from_bridge)
+        finally:
+            if os.path.isdir(bridge):
+                shutil.rmtree(bridge, ignore_errors=True)
+            elif os.path.exists(bridge):
+                os.unlink(bridge)
+    else:
+        run_as_user_task(username, dst_info["group"], _do_copy)
+
+    if mode == "cut":
+        def _do_del_src():
+            if os.path.isdir(src_path):
+                shutil.rmtree(src_path)
+            else:
+                os.unlink(src_path)
+        run_as_user_task(username, src_info["group"], _do_del_src)
+
+    log_audit(conn, f"WEB_{mode.upper()}", f"{base_name} -> {dst_info['label']}/{dst_rel}", f"By {username}")
+
+def api_files_upload(conn, username, share_key, rel_path, orig_rel_path, tmp_staged_path):
+    try:
+        raw_rel = (orig_rel_path or "").replace("\\", "/").strip("/")
+        parts = [sanitize_segment(p) for p in raw_rel.split("/") if p and p not in (".", "..")]
+        if not parts:
+            raise RuntimeError("Invalid file name.")
+        safe_name = parts[-1]
+        sub_dirs = parts[:-1]
+
+        info, _, base_dest_dir = resolve_safe_path(conn, username, share_key, rel_path)
+        final_dir = os.path.join(base_dest_dir, *sub_dirs) if sub_dirs else base_dest_dir
+        dest_file = os.path.join(final_dir, safe_name)
+
+        if not os.path.exists(tmp_staged_path):
+            raise RuntimeError(f"Temp file not found: {tmp_staged_path}")
+        pw = pwd.getpwnam(username)
+        os.chown(tmp_staged_path, pw.pw_uid, pw.pw_gid)
+        os.chmod(tmp_staged_path, 0o600)
+
+        def _do():
+            if sub_dirs:
+                cur_d = base_dest_dir
+                for sd in sub_dirs:
+                    cur_d = os.path.join(cur_d, sd)
+                    if not os.path.exists(cur_d):
+                        os.makedirs(cur_d, exist_ok=True)
+                        if info["group"]:
+                            os.chmod(cur_d, 0o2775 if info["group"] == "smbusers" else 0o2770)
+                        else:
+                            os.chmod(cur_d, 0o700)
+            with open(tmp_staged_path, "rb") as fsrc, open(dest_file, "wb") as fdst:
+                shutil.copyfileobj(fsrc, fdst, length=1024 * 1024)
+            if info["group"]:
+                os.chmod(dest_file, 0o664 if info["group"] == "smbusers" else 0o660)
+            else:
+                os.chmod(dest_file, 0o600)
+
+        run_as_user_task(username, info["group"], _do)
+        log_audit(conn, "WEB_UPLOAD", f"{info['label']}/{'/'.join(parts)}", f"By {username}")
+    finally:
+        if tmp_staged_path and os.path.exists(tmp_staged_path):
+            os.unlink(tmp_staged_path)
+
+def api_files_delete(conn, username, share_key, item_rel_path):
+    if not (item_rel_path or "").strip().strip("/"):
+        raise RuntimeError("Cannot delete share root.")
+    info, base_real, target_path = resolve_safe_path(conn, username, share_key, item_rel_path)
+    if target_path == base_real or not os.path.exists(target_path):
+        raise RuntimeError("File or folder not found.")
+
+    def _do():
+        if os.path.isdir(target_path):
+            shutil.rmtree(target_path)
+        else:
+            os.unlink(target_path)
+
+    run_as_user_task(username, info["group"], _do)
+    log_audit(conn, "WEB_DELETE", f"{info['label']}/{item_rel_path}", f"By {username}")
+
+def api_files_resolve_download(conn, username, share_key, item_rel_path):
+    info, base_real, target_path = resolve_safe_path(conn, username, share_key, item_rel_path)
+    if target_path == base_real or not os.path.isfile(target_path):
+        raise RuntimeError("File not found.")
+    os.makedirs(UPLOAD_TMP_DIR, exist_ok=True)
+    os.chmod(UPLOAD_TMP_DIR, 0o775)
+    staged_dl = os.path.join(UPLOAD_TMP_DIR, "dl_" + os.urandom(12).hex())
+    shutil.copy2(target_path, staged_dl)
+    os.chown(staged_dl, pwd.getpwnam("www-data").pw_uid, grp.getgrnam("www-data").gr_gid)
+    os.chmod(staged_dl, 0o640)
+    return {"path": staged_dl, "name": os.path.basename(target_path), "size": os.path.getsize(staged_dl)}
+
+def api_files_read(conn, username, share_key, item_rel_path):
+    share_key = normalize_share_key(share_key)
+    info, base_real, target_path = resolve_safe_path(conn, username, share_key, item_rel_path)
+    if target_path == base_real or not os.path.isfile(target_path):
+        raise RuntimeError("File not found.")
+    size = os.path.getsize(target_path)
+    if size > 5 * 1024 * 1024:
+        raise RuntimeError("File too large for Notepad (max 5 MB).")
+    with open(target_path, "rb") as f:
+        raw = f.read()
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        content = raw.decode("latin-1", errors="replace")
+    norm_rel = os.path.relpath(target_path, base_real).replace(os.sep, "/")
+    return {
+        "share": share_key,
+        "share_label": info["label"],
+        "rel": norm_rel,
+        "name": os.path.basename(target_path),
+        "size": size,
+        "content": content
+    }
+
+def api_epub_read(conn, username, share_key, rel_path):
+    from epub_helper import read_epub_file
+    share_key = normalize_share_key(share_key)
+    _, base_real, target_path = resolve_safe_path(conn, username, share_key, rel_path)
+    return read_epub_file(target_path, base_real)
+
+def api_epub_convert(conn, username, share_key, rel_dir, base_name, out_fmt, payload_json):
+    from epub_helper import convert_epub_format
+    share_key = normalize_share_key(share_key)
+    info, base_real, target_dir = resolve_safe_path(conn, username, share_key, rel_dir or "")
+    if not os.path.isdir(target_dir):
+        target_dir = os.path.dirname(target_dir)
+    res = convert_epub_format(username, target_dir, base_name, out_fmt, payload_json, base_real)
+    log_audit(conn, "EPUB_CONVERT", f"{info['label']}/{res['rel']}", f"By {username} -> {out_fmt}")
+    return res
+
+def api_epub_import(conn, username, staged_path, orig_filename):
+    from epub_helper import import_file_as_epub
+    res = import_file_as_epub(staged_path, orig_filename)
+    log_audit(conn, "EPUB_IMPORT", orig_filename, f"By {username}")
+    return res
+
+def api_epub_save(conn, username, share_key, rel_path, payload_json):
+    from epub_helper import save_epub_file
+    share_key = normalize_share_key(share_key)
+    rel_clean = (rel_path or "").strip().lstrip("/")
+    if not rel_clean.lower().endswith(".epub"):
+        rel_clean += ".epub"
+    info, base_real, target_path = resolve_safe_path(conn, username, share_key, rel_clean)
+    if target_path == base_real:
+        raise RuntimeError("Invalid EPUB file path.")
+    res = save_epub_file(username, target_path, base_real, payload_json)
+    log_audit(conn, "EPUB_SAVE", f"{info['label']}/{res['rel']}", f"By {username}")
+    return res
+
+def api_files_write(conn, username, share_key, item_rel_path, content_b64):
+    share_key = normalize_share_key(share_key)
+    raw_rel = (item_rel_path or "").replace("\\", "/").strip("/")
+    parts = [sanitize_segment(p) for p in raw_rel.split("/") if p and p not in (".", "..")]
+    if not parts:
+        raise RuntimeError("Invalid file path.")
+    safe_name = parts[-1]
+    sub_dirs = parts[:-1]
+    parent_rel = "/".join(sub_dirs)
+    info, base_real, _ = resolve_safe_path(conn, username, share_key, "")
+    final_dir = os.path.realpath(os.path.join(base_real, parent_rel)) if parent_rel else base_real
+    if final_dir != base_real and not final_dir.startswith(base_real + os.sep):
+        raise RuntimeError("Path traversal blocked.")
+    dest_file = os.path.join(final_dir, safe_name)
+    data = base64.b64decode(content_b64.encode("ascii")) if content_b64 else b""
+
+    def _do():
+        if sub_dirs:
+            cur_d = base_real
+            for sd in sub_dirs:
+                cur_d = os.path.join(cur_d, sd)
+                if not os.path.exists(cur_d):
+                    os.makedirs(cur_d, exist_ok=True)
+                    if info["group"]:
+                        os.chmod(cur_d, 0o2775 if info["group"] == "smbusers" else 0o2770)
+                    else:
+                        os.chmod(cur_d, 0o700)
+        with open(dest_file, "wb") as fdst:
+            fdst.write(data)
+        if info["group"]:
+            os.chmod(dest_file, 0o664 if info["group"] == "smbusers" else 0o660)
+        else:
+            os.chmod(dest_file, 0o600)
+
+    run_as_user_task(username, info["group"], _do)
+    norm_rel = "/".join(parts)
+    log_audit(conn, "WEB_EDIT", f"{info['label']}/{norm_rel}", f"By {username} ({len(data)} B)")
+    return {"share": share_key, "share_label": info["label"], "rel": norm_rel, "name": safe_name, "size": len(data)}
+
+def get_available_mounts():
+    mounts = []
+    seen = set()
+    res = run(["df", "-PB1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "squashfs", "-x", "overlay", "-x", "efivarfs"])
+    for line in res.stdout.splitlines()[1:]:
+        p = line.split()
+        if len(p) >= 6:
+            dev, tot, used, free, pct, mp = p[0], int(p[1]), int(p[2]), int(p[3]), p[4], " ".join(p[5:])
+            if mp in seen or mp.startswith(("/boot", "/snap", "/sys", "/proc", "/run")):
+                continue
+            seen.add(mp)
+            mounts.append({
+                "device": dev,
+                "mount": mp,
+                "total_gb": round(tot / (1024**3), 1),
+                "used_gb": round(used / (1024**3), 1),
+                "free_gb": round(free / (1024**3), 1),
+                "used_pct": int(pct.rstrip("%")) if pct.rstrip("%").isdigit() else 0
+            })
+    return mounts
+
+def api_set_data_dir(conn, new_raw_dir, move_flag):
+    new_dir = os.path.normpath((new_raw_dir or "").strip()).rstrip("/")
+    forbidden = ("/", "/etc", "/usr", "/var", "/bin", "/sbin", "/root", "/boot", "/dev", "/proc", "/sys", "/opt/samba-manager")
+    if not new_dir.startswith("/") or new_dir in forbidden:
+        raise RuntimeError("Invalid path. Choose a dedicated folder (e.g., /data or /mnt/storage/data).")
+    old_dir = get_data_dir(conn)
+    bdir = get_backup_dir(conn)
+    if os.path.realpath(new_dir) == os.path.realpath(bdir):
+        raise RuntimeError("Data directory cannot be identical to Backup directory.")
+
+    os.makedirs(new_dir, exist_ok=True)
+    old_real = os.path.realpath(old_dir) if os.path.exists(old_dir) else old_dir
+    new_real = os.path.realpath(new_dir)
+    if move_flag and old_dir != new_dir and (new_real == old_real or new_real.startswith(old_real + os.sep)):
+        raise RuntimeError("Cannot move data directory into itself.")
+
+    run(["systemctl", "stop", "smbd", "nmbd"])
+    try:
+        os.makedirs(f"{new_dir}/global", exist_ok=True)
+        os.makedirs(f"{new_dir}/users", exist_ok=True)
+        os.makedirs(f"{new_dir}/groups", exist_ok=True)
+        os.chmod(new_dir, 0o755)
+        os.chmod(f"{new_dir}/users", 0o755)
+        os.chmod(f"{new_dir}/groups", 0o755)
+
+        moved_msg = f"Data path changed to {new_dir}"
+        if move_flag and old_dir != new_dir and os.path.isdir(old_dir):
+            res = run([
+                "rsync", "-aHAX",
+                "--exclude=aquota.user", "--exclude=aquota.group", "--exclude=lost+found",
+                f"{old_dir}/", f"{new_dir}/"
+            ])
+            if res.returncode != 0:
+                raise RuntimeError(f"Data move error (rsync): {res.stderr or res.stdout}")
+            for sub in ("global", "users", "groups"):
+                old_sub = os.path.join(old_dir, sub)
+                if os.path.isdir(old_sub):
+                    shutil.rmtree(old_sub, ignore_errors=True)
+            moved_msg = f"Moved data from {old_dir} to {new_dir}"
+
+        run(["chown", "root:smbusers", f"{new_dir}/global"])
+        run(["chmod", "2775", f"{new_dir}/global"])
+
+        if os.path.isfile("/etc/samba/smb.conf") and old_dir != new_dir:
+            shutil.copy2("/etc/samba/smb.conf", f"/etc/samba/smb.conf.pre-datamove.{datetime.datetime.now().strftime('%F_%H%M%S')}")
+            with open("/etc/samba/smb.conf") as fs:
+                conf_txt = fs.read()
+            conf_txt = conf_txt.replace(f"path = {old_dir}/", f"path = {new_dir}/")
+            with open("/etc/samba/smb.conf", "w") as fs:
+                fs.write(conf_txt)
+
+        with conn.cursor() as cur:
+            cur.execute("REPLACE INTO settings (k, v) VALUES ('data_dir', %s)", (new_dir,))
+
+        new_mp = get_mount_pt(new_dir)
+        ensure_quotas_on_mount(new_mp)
+        with conn.cursor() as cur:
+            cur.execute("SELECT username, quota_gb FROM smb_users")
+            for u in cur.fetchall():
+                if u["quota_gb"] > 0:
+                    set_user_quota(u["username"], u["quota_gb"], new_dir)
+            cur.execute("SELECT group_name, quota_gb FROM smb_groups")
+            for g in cur.fetchall():
+                if g["quota_gb"] > 0:
+                    set_group_quota(g["group_name"], g["quota_gb"], new_dir)
+
+        log_audit(conn, "DATA_DIR", new_dir, moved_msg)
+    finally:
+        run(["systemctl", "start", "smbd", "nmbd"])
+
+def get_system_monitoring():
+    import time
+    def read_cpu():
+        with open("/proc/stat") as f:
+            vals = [int(x) for x in f.readline().split()[1:8]]
+        idle = vals[3] + vals[4]
+        return idle, sum(vals)
+
+    cpu_pct = 0.0
+    try:
+        i1, t1 = read_cpu()
+        time.sleep(0.15)
+        i2, t2 = read_cpu()
+        dt = t2 - t1
+        cpu_pct = round((1.0 - (i2 - i1) / dt) * 100.0, 1) if dt > 0 else 0.0
+    except Exception:
+        pass
+
+    cores = os.cpu_count() or 1
+    try:
+        l1, l5, l15 = os.getloadavg()
+        load_str = f"{l1:.2f} / {l5:.2f} / {l15:.2f}"
+    except Exception:
+        load_str = "0.00 / 0.00 / 0.00"
+
+    mem = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                mem[k.strip()] = int(v.strip().split()[0])
+    except Exception:
+        pass
+    mem_tot = mem.get("MemTotal", 0)
+    mem_avail = mem.get("MemAvailable", mem.get("MemFree", 0))
+    mem_used = max(0, mem_tot - mem_avail)
+    mem_pct = round((mem_used / mem_tot) * 100, 1) if mem_tot > 0 else 0.0
+
+    swap_tot = mem.get("SwapTotal", 0)
+    swap_free = mem.get("SwapFree", 0)
+    swap_used = max(0, swap_tot - swap_free)
+    swap_pct = round((swap_used / swap_tot) * 100, 1) if swap_tot > 0 else 0.0
+
+    uptime_str = "—"
+    try:
+        with open("/proc/uptime") as f:
+            secs = int(float(f.read().split()[0]))
+        d, rem = divmod(secs, 86400)
+        h, rem = divmod(rem, 3600)
+        m, _ = divmod(rem, 60)
+        uptime_str = f"{d}j {h}h {m}m" if d > 0 else f"{h}h {m}m"
+    except Exception:
+        pass
+
+    sessions = []
+    res_b = run(["smbstatus", "-b"])
+    if res_b.returncode == 0:
+        in_table = False
+        for line in res_b.stdout.splitlines():
+            s = line.strip()
+            if s.startswith("---"):
+                in_table = True
+                continue
+            if not in_table or not s:
+                continue
+            parts = s.split()
+            if len(parts) >= 5 and parts[0].isdigit():
+                sessions.append({
+                    "pid": parts[0],
+                    "user": parts[1],
+                    "group": parts[2],
+                    "machine": parts[3],
+                    "protocol": parts[4]
+                })
+
+    shares = []
+    res_s = run(["smbstatus", "-S"])
+    if res_s.returncode == 0:
+        in_table = False
+        for line in res_s.stdout.splitlines():
+            s = line.strip()
+            if s.startswith("---"):
+                in_table = True
+                continue
+            if not in_table or not s:
+                continue
+            parts = s.split()
+            if len(parts) >= 4 and parts[1].isdigit():
+                shares.append({
+                    "service": parts[0],
+                    "pid": parts[1],
+                    "machine": parts[2],
+                    "connected": " ".join(parts[3:8])
+                })
+
+    return {
+        "cpu_pct": cpu_pct,
+        "cores": cores,
+        "load": load_str,
+        "ram_used_gb": round(mem_used / 1048576, 2),
+        "ram_total_gb": round(mem_tot / 1048576, 2),
+        "ram_pct": mem_pct,
+        "swap_used_gb": round(swap_used / 1048576, 2),
+        "swap_total_gb": round(swap_tot / 1048576, 2),
+        "swap_pct": swap_pct,
+        "network": get_network_stats(),
+        "uptime": uptime_str,
+        "sessions": sessions,
+        "shares": shares
+    }
+
+def api_status(conn):
+    sync_system_to_db(conn)
+    st = get_settings(conn)
+    data_dir = get_data_dir(conn)
+    bdir = get_backup_dir(conn)
+    os.makedirs(bdir, exist_ok=True)
+    mp = get_mount_pt(data_dir)
+    total, used, free = shutil.disk_usage(data_dir) if os.path.exists(data_dir) else (0, 0, 0)
+    b_total, b_used, b_free = shutil.disk_usage(bdir) if os.path.exists(bdir) else (0, 0, 0)
+
+    u_used = {}
+    for line in run(["repquota", "-u", "-O", "csv", mp]).stdout.splitlines()[1:]:
+        p = [x.strip('"') for x in line.split(",")]
+        if len(p) >= 6 and p[0]:
+            u_used[p[0]] = {"used_kb": int(p[3]), "hard_kb": int(p[5])}
+
+    g_used = {}
+    for line in run(["repquota", "-g", "-O", "csv", mp]).stdout.splitlines()[1:]:
+        p = [x.strip('"') for x in line.split(",")]
+        if len(p) >= 6 and p[0]:
+            g_used[p[0]] = {"used_kb": int(p[3]), "hard_kb": int(p[5])}
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT username, quota_gb FROM smb_users ORDER BY username")
+        db_users = cur.fetchall()
+        cur.execute("SELECT group_name, quota_gb FROM smb_groups ORDER BY group_name")
+        db_groups = cur.fetchall()
+        cur.execute("SELECT group_name, username FROM smb_group_members")
+        db_members = cur.fetchall()
+        cur.execute("SELECT id, name, backup_type, conf_bytes, snap_base, data_size, payload_json FROM backups ORDER BY id DESC")
+        db_backups = cur.fetchall()
+        cur.execute("SELECT action, target, details, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') AS dt FROM audit_logs ORDER BY id DESC LIMIT 20")
+        db_logs = cur.fetchall()
+        cur.execute("SELECT username, public_key, ip_address, enabled, internet_access FROM wg_peers ORDER BY username")
+        db_wg_peers = cur.fetchall()
+
+    users = []
+    for u in db_users:
+        uname = u["username"]
+        grps = [m["group_name"] for m in db_members if m["username"] == uname]
+        q = u_used.get(uname, {"used_kb": 0, "hard_kb": u["quota_gb"] * 1048576})
+        users.append({"name": uname, "groups": grps, "used_kb": q["used_kb"], "hard_kb": q["hard_kb"]})
+
+    groups = []
+    for g in db_groups:
+        gname = g["group_name"]
+        mems = [m["username"] for m in db_members if m["group_name"] == gname]
+        q = g_used.get(GROUP_PREFIX + gname, {"used_kb": 0, "hard_kb": g["quota_gb"] * 1048576})
+        groups.append({"name": gname, "members": mems, "used_kb": q["used_kb"], "hard_kb": q["hard_kb"]})
+
+    backups = []
+    for b in db_backups:
+        pl = json.loads(b["payload_json"])
+        backups.append({
+            "id": b["id"],
+            "name": format_backup_display_name(b["name"]),
+            "is_auto": b["backup_type"] == "auto",
+            "conf_kb": round(b["conf_bytes"] / 1024, 1),
+            "data_size": b["data_size"],
+            "snap_base": b["snap_base"] or bdir,
+            "saved_users": [x["username"] for x in pl.get("users", [])],
+            "saved_groups": [x["group_name"] for x in pl.get("groups", [])]
+        })
+
+    live_wg = get_wg_live_stats()
+    _, srv_pub = ensure_wg_server_keys()
+    wg_peers = []
+    for wp in db_wg_peers:
+        linfo = live_wg.get(wp["public_key"], {"endpoint": "", "handshake": 0, "rx": 0, "tx": 0})
+        wg_peers.append({
+            "username": wp["username"],
+            "ip": wp["ip_address"],
+            "enabled": bool(wp["enabled"]),
+            "internet_access": bool(wp.get("internet_access", 0)),
+            "endpoint": linfo["endpoint"],
+            "handshake": linfo["handshake"],
+            "rx": linfo["rx"],
+            "tx": linfo["tx"]
+        })
+
+    used_pct = min(100, round((used / total) * 100)) if total > 0 else 0
+    b_used_pct = min(100, round((b_used / b_total) * 100)) if b_total > 0 else 0
+    wg_subnet = st.get("wg_subnet", DEFAULT_WG_SUBNET)
+
+    return {
+        "version": get_local_version(),
+        "hostname": run(["hostname"]).stdout.strip(),
+        "ip": (run(["hostname", "-I"]).stdout.split() or [""])[0],
+        "default_lang": st.get("default_lang", DEFAULT_UI_LANG),
+        "admin_users": get_admin_users(conn),
+        "services": {
+            "smbd": run(["systemctl", "is-active", "smbd"]).stdout.strip() == "active",
+            "wsdd": run(["systemctl", "is-active", "wsdd-server"]).stdout.strip() == "active",
+            "avahi": run(["systemctl", "is-active", "avahi-daemon"]).stdout.strip() == "active",
+            "wg": run(["systemctl", "is-active", "wg-quick@wg0"]).stdout.strip() == "active"
+        },
+        "disk": {
+            "path": data_dir,
+            "mount": mp,
+            "total_gb": round(total / (1024**3), 1),
+            "used_gb": round(used / (1024**3), 1),
+            "free_gb": round(free / (1024**3), 1),
+            "used_pct": used_pct
+        },
+        "backup_disk": {
+            "path": bdir,
+            "mount": run(["df", "-P", bdir]).stdout.splitlines()[-1].split()[-1],
+            "total_gb": round(b_total / (1024**3), 1),
+            "used_gb": round(b_used / (1024**3), 1),
+            "free_gb": round(b_free / (1024**3), 1),
+            "used_pct": b_used_pct
+        },
+        "mounts": get_available_mounts(),
+        "retention": {"count": int(st.get("retention_count", 10))},
+        "schedule": {"days": st.get("sched_days", "*"), "time": st.get("sched_time", "02:30")},
+        "wireguard": {
+            "active": run(["systemctl", "is-active", "wg-quick@wg0"]).stdout.strip() == "active",
+            "server_pub": srv_pub,
+            "server_ip": f"{wg_subnet}.1",
+            "subnet": wg_subnet,
+            "endpoint": st.get("wg_endpoint", DEFAULT_WG_ENDPOINT),
+            "port": st.get("wg_port", DEFAULT_WG_PORT),
+            "allowed_ips": st.get("wg_allowed_ips", f"{wg_subnet}.0/24"),
+            "dns": st.get("wg_dns", "1.1.1.1"),
+            "peers": wg_peers
+        },
+        "users": users,
+        "groups": groups,
+        "backups": backups,
+        "logs": db_logs,
+        "monitoring": get_system_monitoring()
+    }
+
+def main(custom_argv=None, shared_conn=None):
+    conn = shared_conn if shared_conn is not None else get_db()
+    if custom_argv is not None:
+        argv = ["samba-manager-db.py"] + [str(a) for a in custom_argv]
+    elif len(sys.argv) > 1 and sys.argv[1] == "--stdin-json":
+        argv = ["samba-manager-db.py"] + json.loads(sys.stdin.read())
+    else:
+        argv = sys.argv
+    cmd = argv[1] if len(argv) > 1 else ""
+
+    init_db(conn)
+    if cmd == "--init-db":
+        init_db(conn)
+        print("OK")
+    elif cmd == "--apply-timers":
+        apply_systemd_timers(conn)
+        print("OK")
+    elif cmd == "--cron-backup":
+        run_full_backup(conn, "auto")
+        print("OK")
+    elif cmd == "--api-auth":
+        print(json.dumps(auth_samba_user(conn, argv[2], argv[3])))
+    elif cmd == "--api-user-passwd":
+        api_user_change_own_password(conn, argv[2], argv[3], argv[4])
+        print("OK")
+    elif cmd == "--api-files-list":
+        print(json.dumps(api_files_list(conn, argv[2], argv[3], argv[4])))
+    elif cmd == "--api-files-mkdir":
+        api_files_mkdir(conn, argv[2], argv[3], argv[4], argv[5])
+        print("OK")
+    elif cmd == "--api-files-rename":
+        api_files_rename(conn, argv[2], argv[3], argv[4], argv[5])
+        print("OK")
+    elif cmd == "--api-files-paste":
+        api_files_paste(conn, argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])
+        print("OK")
+    elif cmd == "--api-files-upload":
+        api_files_upload(conn, argv[2], argv[3], argv[4], argv[5], argv[6])
+        print("OK")
+    elif cmd == "--api-files-delete":
+        api_files_delete(conn, argv[2], argv[3], argv[4])
+        print("OK")
+    elif cmd == "--api-files-download":
+        print(json.dumps(api_files_resolve_download(conn, argv[2], argv[3], argv[4])))
+    elif cmd == "--api-files-read":
+        print(json.dumps(api_files_read(conn, argv[2], argv[3], argv[4])))
+    elif cmd == "--api-files-write":
+        print(json.dumps(api_files_write(conn, argv[2], argv[3], argv[4], argv[5])))
+    elif cmd == "--api-epub-read":
+        print(json.dumps(api_epub_read(conn, argv[2], argv[3], argv[4])))
+    elif cmd == "--api-epub-save":
+        print(json.dumps(api_epub_save(conn, argv[2], argv[3], argv[4], argv[5])))
+    elif cmd == "--api-epub-convert":
+        print(json.dumps(api_epub_convert(conn, argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])))
+    elif cmd == "--api-epub-import":
+        print(json.dumps(api_epub_import(conn, argv[2], argv[3], argv[4])))
+    elif cmd == "--api-wg-user-config":
+        print(json.dumps(api_wg_user_config(conn, argv[2])))
+    elif cmd == "--api-wg-regen":
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2])
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM wg_peers WHERE username=%s", (u,))
+        ensure_wg_peer(conn, u)
+        sync_wg_config(conn)
+        log_audit(conn, "WG_REGEN", u, "WireGuard keys regenerated")
+        print("OK")
+    elif cmd == "--api-wg-toggle":
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2])
+        en = 1 if argv[3] == "1" else 0
+        with conn.cursor() as cur:
+            cur.execute("UPDATE wg_peers SET enabled=%s WHERE username=%s", (en, u))
+        sync_wg_config(conn)
+        sync_wg_internet_firewall(conn)
+        log_audit(conn, "WG_TOGGLE", u, f"Enabled={bool(en)}")
+        print("OK")
+    elif cmd == "--api-wg-internet":
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2] if len(argv) > 2 else "")
+        inet = 1 if (len(argv) > 3 and str(argv[3]).strip() in ("1", "true", "True", "yes", "on")) else 0
+        with conn.cursor() as cur:
+            cur.execute("UPDATE wg_peers SET internet_access=%s WHERE username=%s", (inet, u))
+        sync_wg_internet_firewall(conn)
+        log_audit(conn, "WG_INTERNET", u, f"Internet={bool(inet)}")
+        print("OK")
+    elif cmd == "--api-wg-settings":
+        ep = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2].strip())
+        port = str(int(argv[3])) if argv[3].isdigit() and 1 <= int(argv[3]) <= 65535 else DEFAULT_WG_PORT
+        allowed = re.sub(r"[^0-9a-fA-F:.,/ ]", "", argv[4].strip()) or f"{DEFAULT_WG_SUBNET}.0/24"
+        dns = re.sub(r"[^0-9., ]", "", argv[5].strip()) if len(argv) > 5 else "1.1.1.1"
+        if not ep:
+            sys.exit("Endpoint cannot be empty.")
+        with conn.cursor() as cur:
+            cur.execute("""
+                REPLACE INTO settings (k, v) VALUES
+                ('wg_endpoint', %s), ('wg_port', %s), ('wg_allowed_ips', %s), ('wg_dns', %s)
+            """, (ep, port, allowed, dns))
+        sync_wg_config(conn)
+        log_audit(conn, "WG_CONFIG", f"{ep}:{port}", f"AllowedIPs={allowed}")
+        print("OK")
+    elif cmd == "--api-check-update":
+        print(json.dumps(api_check_update(conn)))
+    elif cmd == "--api-do-update":
+        print(json.dumps(api_do_update(conn)))
+    elif cmd == "--api-status":
+        print(json.dumps(api_status(conn)))
+    elif cmd == "--api-add-user":
+        data_dir = get_data_dir(conn)
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2])
+        p = argv[3]
+        q = int(argv[4]) if len(argv) > 4 and argv[4].isdigit() else 0
+        if not u or not p:
+            sys.exit("Missing parameters")
+        if run(["id", u]).returncode != 0:
+            run(["useradd", "-M", "-s", "/usr/sbin/nologin", u])
+        run(["usermod", "-aG", "smbusers", u])
+        udir = f"{data_dir}/users/{u}"
+        os.makedirs(udir, exist_ok=True)
+        run(["chown", "-R", f"{u}:{u}", udir])
+        os.chmod(udir, 0o700)
+        run(["smbpasswd", "-s", "-a", u], input_text=f"{p}\n{p}\n")
+        run(["smbpasswd", "-e", u])
+        set_user_quota(u, q, data_dir)
+        run(["systemctl", "restart", "smbd", "nmbd"])
+        sync_system_to_db(conn)
+        log_audit(conn, "ADD_USER", u, f"Quota={q} GB + WireGuard peer")
+        print("OK")
+    elif cmd == "--api-passwd":
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2])
+        p = argv[3]
+        run(["smbpasswd", "-s", u], input_text=f"{p}\n{p}\n")
+        log_audit(conn, "PASSWD", u, "Password updated by admin")
+        print("OK")
+    elif cmd == "--api-user-quota":
+        data_dir = get_data_dir(conn)
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2])
+        q = int(argv[3]) if argv[3].isdigit() else 0
+        set_user_quota(u, q, data_dir)
+        sync_system_to_db(conn)
+        log_audit(conn, "QUOTA_USER", u, f"Quota={q} GB")
+        print("OK")
+    elif cmd == "--api-del-user":
+        data_dir = get_data_dir(conn)
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2])
+        del_d = argv[3] == "1"
+        run(["smbpasswd", "-x", u])
+        run(["gpasswd", "-d", u, "smbusers"])
+        set_user_quota(u, 0, data_dir)
+        if del_d and os.path.isdir(f"{data_dir}/users/{u}"):
+            shutil.rmtree(f"{data_dir}/users/{u}", ignore_errors=True)
+        run(["systemctl", "restart", "smbd", "nmbd"])
+        sync_system_to_db(conn)
+        log_audit(conn, "DEL_USER", u, f"Delete folder={del_d}")
+        print("OK")
+    elif cmd == "--api-add-group":
+        data_dir = get_data_dir(conn)
+        g = re.sub(r"[^a-zA-Z0-9_-]", "", argv[2])
+        q = int(argv[3]) if len(argv) > 3 and argv[3].isdigit() else 0
+        if not g:
+            sys.exit("Invalid name")
+        sys_g = GROUP_PREFIX + g
+        gdir = f"{data_dir}/groups/{g}"
+        run(["groupadd", "-f", sys_g])
+        os.makedirs(gdir, exist_ok=True)
+        run(["chown", "-R", f"root:{sys_g}", gdir])
+        run(["chmod", "-R", "2770", gdir])
+        with open("/etc/samba/smb.conf") as fs:
+            conf_txt = fs.read()
+        if f"[{g}]" not in conf_txt:
+            shutil.copy2("/etc/samba/smb.conf", f"/etc/samba/smb.conf.bak.{datetime.datetime.now().strftime('%F_%H%M%S')}")
+            with open("/etc/samba/smb.conf", "a") as fs:
+                fs.write(f"\n[{g}]\n   comment = Group Share {g}\n   path = {gdir}\n   browseable = yes\n   read only = no\n   valid users = +{sys_g}\n   force group = {sys_g}\n   create mask = 0660\n   directory mask = 2770\n   dfree command = {BIN_DIR}/smb-dfree.sh\n   dfree cache time = 30\n")
+        set_group_quota(g, q, data_dir)
+        run(["systemctl", "restart", "smbd", "nmbd"])
+        sync_system_to_db(conn)
+        log_audit(conn, "ADD_GROUP", g, f"Quota={q} GB")
+        print("OK")
+    elif cmd == "--api-group-member":
+        mode = argv[2]
+        g = re.sub(r"[^a-zA-Z0-9_-]", "", argv[3])
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[4])
+        sys_g = GROUP_PREFIX + g
+        if mode == "add":
+            run(["usermod", "-aG", sys_g, u])
+        else:
+            run(["gpasswd", "-d", u, sys_g])
+        run(["systemctl", "restart", "smbd", "nmbd"])
+        sync_system_to_db(conn)
+        log_audit(conn, "GROUP_MEMBER", g, f"{mode} {u}")
+        print("OK")
+    elif cmd == "--api-group-quota":
+        data_dir = get_data_dir(conn)
+        g = re.sub(r"[^a-zA-Z0-9_-]", "", argv[2])
+        q = int(argv[3]) if argv[3].isdigit() else 0
+        set_group_quota(g, q, data_dir)
+        sync_system_to_db(conn)
+        log_audit(conn, "QUOTA_GROUP", g, f"Quota={q} GB")
+        print("OK")
+    elif cmd == "--api-del-group":
+        data_dir = get_data_dir(conn)
+        g = re.sub(r"[^a-zA-Z0-9_-]", "", argv[2])
+        del_d = argv[3] == "1"
+        sys_g = GROUP_PREFIX + g
+        set_group_quota(g, 0, data_dir)
+        shutil.copy2("/etc/samba/smb.conf", f"/etc/samba/smb.conf.bak.{datetime.datetime.now().strftime('%F_%H%M%S')}")
+        out_lines, skip = [], False
+        with open("/etc/samba/smb.conf") as fs:
+            for line in fs:
+                if line.strip() == f"[{g}]":
+                    skip = True
+                    continue
+                if line.startswith("["):
+                    skip = False
+                if not skip:
+                    out_lines.append(line)
+        with open("/etc/samba/smb.conf", "w") as fs:
+            fs.writelines(out_lines)
+        run(["groupdel", sys_g])
+        if del_d and os.path.isdir(f"{data_dir}/groups/{g}"):
+            shutil.rmtree(f"{data_dir}/groups/{g}", ignore_errors=True)
+        run(["systemctl", "restart", "smbd", "nmbd"])
+        sync_system_to_db(conn)
+        log_audit(conn, "DEL_GROUP", g, f"Delete folder={del_d}")
+        print("OK")
+    elif cmd == "--api-backup-manual":
+        run_full_backup(conn, "manual")
+        print("OK")
+    elif cmd == "--api-restore":
+        bid = int(argv[2])
+        choice = argv[3] if len(argv) > 3 else "all"
+        if choice.startswith("user:"):
+            restore_backup(conn, bid, scope="user", target=choice.split(":", 1)[1])
+        elif choice in ("public", "commun"):
+            restore_backup(conn, bid, scope="public", target="Public")
+        elif choice.startswith("group:"):
+            restore_backup(conn, bid, scope="group", target=choice.split(":", 1)[1])
+        else:
+            restore_backup(conn, bid, scope="all", target="")
+        print("OK")
+    elif cmd == "--api-del-backup":
+        bid = int(argv[2])
+        cur_bdir = get_backup_dir(conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT name, snap_base, snap_dir FROM backups WHERE id=%s", (bid,))
+            row = cur.fetchone()
+            if row:
+                base = row["snap_base"] or cur_bdir
+                if row["snap_dir"]:
+                    p = os.path.join(base, row["snap_dir"])
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                cur.execute("DELETE FROM backups WHERE id=%s", (bid,))
+                log_audit(conn, "DEL_BACKUP", format_backup_display_name(row["name"]), "Backup deleted")
+        refresh_latest_symlink(cur_bdir)
+        print("OK")
+    elif cmd == "--api-set-retention":
+        cnt = max(1, int(argv[2]))
+        with conn.cursor() as cur:
+            cur.execute("REPLACE INTO settings (k, v) VALUES ('retention_count', %s)", (str(cnt),))
+        purge_planned_backups(conn)
+        log_audit(conn, "RETENTION", f"{cnt} max scheduled backups", "Retention applied")
+        print("OK")
+    elif cmd == "--api-set-schedule":
+        s_days = re.sub(r"[^a-zA-Z,*]", "", argv[2]) or "*"
+        s_time = argv[3].strip()
+        if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", s_time):
+            sys.exit("Invalid time format (HH:MM expected).")
+        with conn.cursor() as cur:
+            cur.execute("REPLACE INTO settings (k, v) VALUES ('sched_days', %s), ('sched_time', %s)", (s_days, s_time))
+        apply_systemd_timers(conn)
+        log_audit(conn, "SCHEDULE", f"{s_days} at {s_time}", "Backup schedule saved")
+        print("OK")
+    elif cmd == "--api-set-data-dir":
+        move_flag = len(argv) > 3 and argv[3] == "1"
+        api_set_data_dir(conn, argv[2], move_flag)
+        print("OK")
+    elif cmd == "--api-set-backup-dir":
+        raw_dir = os.path.normpath(argv[2].strip()).rstrip("/")
+        move_flag = len(argv) > 3 and argv[3] == "1"
+        data_dir = get_data_dir(conn)
+        forbidden = ("/", data_dir, "/etc", "/usr", "/var", "/bin", "/sbin", "/root", "/boot", "/dev", "/proc", "/sys", "/opt/samba-manager")
+        if not raw_dir.startswith("/") or raw_dir in forbidden or raw_dir.startswith(data_dir + "/"):
+            sys.exit("Invalid path. Choose a dedicated folder (e.g., /mnt/backup-data).")
+        old_dir = get_backup_dir(conn)
+        os.makedirs(raw_dir, exist_ok=True)
+        os.chmod(raw_dir, 0o755)
+        moved_msg = "Backup path updated"
+        if move_flag and old_dir != raw_dir and os.path.isdir(old_dir):
+            old_real = os.path.realpath(old_dir)
+            new_real = os.path.realpath(raw_dir)
+            if new_real == old_real or new_real.startswith(old_real + os.sep):
+                sys.exit("Cannot move backup directory into itself.")
+            snaps_to_move = [
+                d for d in os.listdir(old_dir)
+                if os.path.isdir(os.path.join(old_dir, d)) and re.match(r"^(auto-|manual-)20\d{2}-", d)
+            ]
+            if snaps_to_move:
+                res = run(["rsync", "-aH", "--include=auto-20*/***", "--include=manual-20*/***", "--exclude=*", f"{old_dir}/", f"{raw_dir}/"])
+                if res.returncode != 0:
+                    sys.exit(f"Move error (rsync): {res.stderr or res.stdout}")
+                for d in snaps_to_move:
+                    shutil.rmtree(os.path.join(old_dir, d), ignore_errors=True)
+                old_latest = os.path.join(old_dir, "latest")
+                if os.path.lexists(old_latest):
+                    os.unlink(old_latest)
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE backups SET snap_base=%s WHERE snap_base=%s OR snap_base=''", (raw_dir, old_dir))
+                moved_msg = f"Moved {len(snaps_to_move)} backup(s) from {old_dir} to {raw_dir}"
+            else:
+                moved_msg = f"Path changed from {old_dir} to {raw_dir} (no snapshots to move)"
+        with conn.cursor() as cur:
+            cur.execute("REPLACE INTO settings (k, v) VALUES ('backup_dir', %s)", (raw_dir,))
+        refresh_latest_symlink(raw_dir)
+        log_audit(conn, "BACKUP_DIR", raw_dir, moved_msg)
+        print("OK")
+    elif cmd == "--api-set-admins":
+        raw_admins = [re.sub(r"[^a-zA-Z0-9._-]", "", x.strip()) for x in argv[2].split(",") if x.strip()]
+        raw_admins = [x for x in raw_admins if x]
+        if not raw_admins:
+            sys.exit("At least one administrator is required.")
+        val = ",".join(dict.fromkeys(raw_admins))
+        with conn.cursor() as cur:
+            cur.execute("REPLACE INTO settings (k, v) VALUES ('admin_users', %s)", (val,))
+        log_audit(conn, "ADMIN_USERS", val, "Web admins updated")
+        print("OK")
+    else:
+        sys.exit("Unknown command")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(1)
