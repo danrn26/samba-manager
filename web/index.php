@@ -1233,8 +1233,7 @@ select, select option, select optgroup {
     <button type="button" class="admin-tab-btn" data-atab="users">👤 <span data-i18n="tab_users">Users</span></button>
     <button type="button" class="admin-tab-btn" data-atab="groups">👥 <span data-i18n="tab_groups">Groups</span></button>
     <button type="button" class="admin-tab-btn" data-atab="backups">💾 <span data-i18n="tab_backups">Backups</span></button>
-    <button type="button" class="admin-tab-btn" data-atab="schedule">🗓️ <span data-i18n="tab_schedule">Schedule</span></button>
-    <button type="button" class="admin-tab-btn" data-atab="disk">💿 <span data-i18n="tab_disk">Disk</span></button>
+<button type="button" class="admin-tab-btn" data-atab="disk">💿 <span data-i18n="tab_disk">Disk</span></button>
     <button type="button" class="admin-tab-btn" data-atab="vpn">🔒 <span data-i18n="tab_vpn">VPN</span></button>
     <button type="button" class="admin-tab-btn" data-atab="monitoring">📊 <span data-i18n="tab_monitoring">Monitoring</span></button>
     <div style="margin-left:auto;display:flex;align-items:center;gap:6px">

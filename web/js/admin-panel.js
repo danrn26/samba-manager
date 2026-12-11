@@ -231,6 +231,8 @@ function renderAdminHub(meta) {
         </table>
       </div>`;
   } else if (tab === 'backups') {
+    const curDays = (d.schedule?.days || '*') === '*' ? WEEK_DAYS.map(x => x[0]) : String(d.schedule.days).split(',');
+    const dayChecks = WEEK_DAYS.map(([en, lbl]) => `<label class="day-chk"><input type="checkbox" name="sched_days[]" value="${en}" ${curDays.includes(en) ? 'checked' : ''}> ${lbl}</label>`).join('');
     const rows = backups.map(bk => {
       const bId = parseInt(bk.id, 10);
       const uList = bk.saved_users || [];
@@ -294,19 +296,8 @@ function renderAdminHub(meta) {
           <thead><tr><th>${escHtml(t('th_bkp'))}</th><th>Type</th><th>${escHtml(t('th_inc'))}</th><th>${escHtml(t('col_size'))}</th><th>${escHtml(t('th_rest'))}</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
-      </div>`;
-  } else if (tab === 'schedule') {
-    const curDays = (d.schedule?.days || '*') === '*' ? WEEK_DAYS.map(x => x[0]) : String(d.schedule.days).split(',');
-    const dayChecks = WEEK_DAYS.map(([en, lbl]) => `<label class="day-chk"><input type="checkbox" name="sched_days[]" value="${en}" ${curDays.includes(en) ? 'checked' : ''}> ${lbl}</label>`).join('');
-    const logRows = logs.map(l => `<tr>
-      <td><small style="color:var(--win-muted)">${escHtml(l.dt)}</small></td>
-      <td><span class="tag">${escHtml(l.action)}</span></td>
-      <td><strong>${escHtml(l.target)}</strong></td>
-      <td>${escHtml(l.details)}</td>
-    </tr>`).join('');
-
-    box.innerHTML = `
-      <div class="two-col">
+      </div>
+      <div class="two-col" style="margin-top:14px">
         <div class="card">
           <div class="card-header"><h2>${escHtml(t('adm_sch_h'))}</h2></div>
           <form onsubmit="handleAdminForm(event, this)">
@@ -327,14 +318,6 @@ function renderAdminHub(meta) {
             <button type="submit" class="btn-win">${escHtml(t('btn_apply'))}</button>
           </form>
         </div>
-      </div>
-      <div class="card">
-        <div class="card-header"><h2>${escHtml(t('adm_log_h'))}</h2></div>
-        <table class="win-table">
-          <colgroup><col style="width:18%"><col style="width:18%"><col style="width:22%"><col style="width:42%"></colgroup>
-          <thead><tr><th>Date</th><th>Action</th><th>${escHtml(t('th_target'))}</th><th>${escHtml(t('th_details'))}</th></tr></thead>
-          <tbody>${logRows}</tbody>
-        </table>
       </div>`;
   } else if (tab === 'disk') {
     const mountRows = mounts.map(m => {
@@ -488,6 +471,12 @@ function renderAdminHub(meta) {
         </table>
       </div>`;
   } else if (tab === 'monitoring') {
+    const logRows = logs.map(l => `<tr>
+      <td><small style="color:var(--win-muted)">${escHtml(l.dt)}</small></td>
+      <td><span class="tag">${escHtml(l.action)}</span></td>
+      <td><strong>${escHtml(l.target)}</strong></td>
+      <td>${escHtml(l.details)}</td>
+    </tr>`).join('');
     const mon = d.monitoring || {};
     const cpuPct = parseFloat(mon.cpu_pct || 0);
     const ramPct = parseFloat(mon.ram_pct || 0);
@@ -544,6 +533,14 @@ function renderAdminHub(meta) {
           <colgroup><col style="width:24%"><col style="width:14%"><col style="width:30%"><col style="width:32%"></colgroup>
           <thead><tr><th>${escHtml(t('btn_share'))}</th><th>PID</th><th>Machine / IP</th><th>Date</th></tr></thead>
           <tbody>${shareRows}</tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>${escHtml(t('adm_log_h'))}</h2></div>
+        <table class="win-table">
+          <colgroup><col style="width:18%"><col style="width:18%"><col style="width:22%"><col style="width:42%"></colgroup>
+          <thead><tr><th>Date</th><th>Action</th><th>${escHtml(t('th_target'))}</th><th>${escHtml(t('th_details'))}</th></tr></thead>
+          <tbody>${logRows}</tbody>
         </table>
       </div>`;
   }

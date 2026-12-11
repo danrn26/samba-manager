@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -gt 0 ]]; then
+   exec /usr/bin/python3 /opt/samba-manager/bin/samba-manager-db.py "$@"
+fi
+echo "Samba Manager (/opt/samba-manager) — Web Portal: https://$(hostname -I | awk '{print $1}'):8088"

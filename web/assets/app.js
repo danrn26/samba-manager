@@ -1786,47 +1786,6 @@ function renderAdminHub(meta) {
           <tbody>${rows}</tbody>
         </table>
       </div>`;
-  } else if (tab === 'schedule') {
-    const curDays = (d.schedule?.days || '*') === '*' ? WEEK_DAYS.map(x => x[0]) : String(d.schedule.days).split(',');
-    const dayChecks = WEEK_DAYS.map(([en, lbl]) => `<label class="day-chk"><input type="checkbox" name="sched_days[]" value="${en}" ${curDays.includes(en) ? 'checked' : ''}> ${lbl}</label>`).join('');
-    const logRows = logs.map(l => `<tr>
-      <td><small style="color:var(--win-muted)">${escHtml(l.dt)}</small></td>
-      <td><span class="tag">${escHtml(l.action)}</span></td>
-      <td><strong>${escHtml(l.target)}</strong></td>
-      <td>${escHtml(l.details)}</td>
-    </tr>`).join('');
-
-    box.innerHTML = `
-      <div class="two-col">
-        <div class="card">
-          <div class="card-header"><h2>${escHtml(t('adm_sch_h'))}</h2></div>
-          <form onsubmit="handleAdminForm(event, this)">
-            <input type="hidden" name="sub_action" value="set_schedule">
-            <div class="day-grid">${dayChecks}</div>
-            <div class="act-row" style="margin-top:12px">
-              <input type="time" name="sched_time" value="${escHtml(d.schedule?.time || '02:30')}" required style="width:120px">
-              <button type="submit" class="btn-win">${escHtml(t('btn_save'))}</button>
-            </div>
-          </form>
-        </div>
-        <div class="card">
-          <div class="card-header"><h2>${escHtml(t('adm_ret_h'))}</h2></div>
-          <form onsubmit="handleAdminForm(event, this)" class="act-row">
-            <input type="hidden" name="sub_action" value="set_retention">
-            <label style="font-size:.86rem">${escHtml(t('lbl_ret'))}</label>
-            <input type="number" name="count" min="1" max="500" value="${parseInt(d.retention?.count || 10, 10)}" class="w-num">
-            <button type="submit" class="btn-win">${escHtml(t('btn_apply'))}</button>
-          </form>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-header"><h2>${escHtml(t('adm_log_h'))}</h2></div>
-        <table class="win-table">
-          <colgroup><col style="width:18%"><col style="width:18%"><col style="width:22%"><col style="width:42%"></colgroup>
-          <thead><tr><th>Date</th><th>Action</th><th>${escHtml(t('th_target'))}</th><th>${escHtml(t('th_details'))}</th></tr></thead>
-          <tbody>${logRows}</tbody>
-        </table>
-      </div>`;
   } else if (tab === 'disk') {
     const mountRows = mounts.map(m => {
       const base = m.mount === '/' ? '/mnt' : m.mount.replace(/\/+$/, '');
