@@ -1,33 +1,7 @@
 // Samba Manager — Module Administration Serveur (chargé si is_admin est actif)
 window.SAMBA_ADMIN_LOADED = true;
 
-async function renderUserWireGuardBox(container) {
-  if (!container) return;
-  const res = await postExplorerAction({ action: 'ajax_wg_my_config' });
-  if (!res.ok) {
-    container.innerHTML = `<small style="color:var(--win-muted)">${escHtml(res.error || 'WireGuard unavailable')}</small>`;
-    return;
-  }
-  const statusBadge = res.enabled
-    ? `<span class="tag" style="border-color:var(--ok);color:var(--ok)">● ${escHtml(t('wg_active'))}</span>`
-    : `<span class="tag" style="border-color:var(--danger);color:var(--danger)">● ${escHtml(t('wg_disabled'))}</span>`;
 
-  container.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-      <div style="font-size:.83rem">
-        ${statusBadge}
-        <strong>IP VPN :</strong> ${escHtml(res.ip)} &nbsp;|&nbsp;
-        <strong>Endpoint :</strong> ${escHtml(res.endpoint)}:${escHtml(res.port)}<br>
-        <small style="color:var(--win-muted)">SMB VPN : \\\\${escHtml(res.server_ip)}\\Public &nbsp;•&nbsp; Web VPN : https://${escHtml(res.server_ip)}:8088</small>
-      </div>
-      <div class="act-row">
-        <button type="button" class="btn-win sec" id="btn-user-wg-qr">📱 QR / Config</button>
-        <a class="btn-win" href="?download_wg=1">⬇️ .conf</a>
-      </div>
-    </div>`;
-  const qrBtn = container.querySelector('#btn-user-wg-qr');
-  if (qrBtn) qrBtn.onclick = () => showWgConfigModal(res);
-}
 
 async function openAdminPeerQr(username) {
   const fd = new FormData();
@@ -576,8 +550,6 @@ function renderAdminHub(meta) {
 }
 
 
-
-window.openAdminWindow = openAdminWindow;
 
 function showWgConfigModal(wgData) {
   document.getElementById('wg-qr-title').textContent = `🔒 WireGuard — ${wgData.username} (${wgData.ip})`;
