@@ -69,6 +69,9 @@ if ($sub === 'add_user') {
 } elseif ($sub === 'wg_toggle') {
     [$rc, $msg] = call_mgr(['--api-wg-toggle', $_POST['user'] ?? '', $_POST['enabled'] ?? '1']);
     $okMsg = 'WireGuard peer updated / Accès VPN mis à jour.';
+} elseif ($sub === 'wg_internet') {
+    [$rc, $msg] = call_mgr(['--api-wg-internet', $_POST['user'] ?? '', $_POST['internet'] ?? '0']);
+    $okMsg = 'WireGuard internet option updated / Option Internet VPN mise à jour.';
 } elseif ($sub === 'wg_peer_config') {
     [$rc, $out] = call_mgr(['--api-wg-user-config', $_POST['user'] ?? '']);
     if ($rc !== 0) {

@@ -416,6 +416,12 @@ function renderAdminHub(meta) {
               <button type="submit" class="btn-win sec">${p.enabled ? '⏸' : '▶'}</button>
             </form>
             <form onsubmit="handleAdminForm(event, this)" style="display:inline">
+              <input type="hidden" name="sub_action" value="wg_internet">
+              <input type="hidden" name="user" value="${escHtml(p.username)}">
+              <input type="hidden" name="internet" value="${p.internet_access ? '0' : '1'}">
+              <button type="submit" class="btn-win sec" title="Internet via VPN">${p.internet_access ? '🌐 ON' : '🌐 OFF'}</button>
+            </form>
+            <form onsubmit="handleAdminForm(event, this)" style="display:inline">
               <input type="hidden" name="sub_action" value="wg_regen">
               <input type="hidden" name="user" value="${escHtml(p.username)}">
               <button type="submit" class="btn-win danger" title="${escHtml(t('wg_regen'))}">🔑</button>

@@ -301,6 +301,33 @@ def sync_wg_config(conn):
     else:
         run(["systemctl", "enable", "--now", "wg-quick@wg0"])
 
+def sync_wg_internet_firewall(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT ip_address, enabled, internet_access FROM wg_peers")
+        peers = cur.fetchall()
+    for cmd in (
+        ["iptables", "-D", "FORWARD", "-i", "wg0", "-j", "ACCEPT"],
+        ["iptables", "-D", "FORWARD", "-i", "wg0", "-o", "eth0", "-j", "ACCEPT"],
+        ["iptables", "-D", "FORWARD", "-i", "eth0", "-o", "wg0", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        ["iptables", "-D", "FORWARD", "-i", "wg0", "-o", "eth0", "-j", "DROP"],
+    ):
+        while run(cmd).returncode == 0:
+            pass
+    for p in peers:
+        ip = p["ip_address"]
+        for spec in (
+            ["-s", f"{ip}/32", "-i", "wg0", "-o", "eth0", "-j", "ACCEPT"],
+            ["-d", f"{ip}/32", "-i", "eth0", "-o", "wg0", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        ):
+            while run(["iptables", "-D", "FORWARD"] + spec).returncode == 0:
+                pass
+    run(["iptables", "-I", "FORWARD", "1", "-i", "wg0", "-o", "eth0", "-j", "DROP"])
+    for p in peers:
+        if bool(p.get("enabled")) and bool(p.get("internet_access")):
+            ip = p["ip_address"]
+            run(["iptables", "-I", "FORWARD", "1", "-s", f"{ip}/32", "-i", "wg0", "-o", "eth0", "-j", "ACCEPT"])
+            run(["iptables", "-I", "FORWARD", "1", "-d", f"{ip}/32", "-i", "eth0", "-o", "wg0", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"])
+
 def get_wg_live_stats():
     stats = {}
     res = run(["wg", "show", "wg0", "dump"])
@@ -333,7 +360,6 @@ def api_wg_user_config(conn, username):
     endpoint = st.get("wg_endpoint", DEFAULT_WG_ENDPOINT).strip()
     port = st.get("wg_port", DEFAULT_WG_PORT).strip()
     subnet = st.get("wg_subnet", DEFAULT_WG_SUBNET).strip()
-    allowed_ips = st.get("wg_allowed_ips", f"{subnet}.0/24").strip()
     dns = st.get("wg_dns", "1.1.1.1").strip()
 
     with conn.cursor() as cur:
@@ -341,6 +367,13 @@ def api_wg_user_config(conn, username):
         peer = cur.fetchone()
     if not peer:
         raise RuntimeError("WireGuard peer not initialized (is wireguard-tools installed?).")
+
+    internet_enabled = bool(peer.get("internet_access"))
+    global_allowed = st.get("wg_allowed_ips", f"{subnet}.0/24").strip()
+    if internet_enabled:
+        allowed_ips = "0.0.0.0/0"
+    else:
+        allowed_ips = f"{subnet}.0/24" if global_allowed == "0.0.0.0/0" else (global_allowed or f"{subnet}.0/24")
 
     dns_line = f"DNS = {dns}\n" if dns and "0.0.0.0/0" in allowed_ips else ""
     conf_text = (
@@ -1663,7 +1696,7 @@ def api_status(conn):
         db_backups = cur.fetchall()
         cur.execute("SELECT action, target, details, DATE_FORMAT(created_at, '%%Y-%%m-%%d %%H:%%i') AS dt FROM audit_logs ORDER BY id DESC LIMIT 20")
         db_logs = cur.fetchall()
-        cur.execute("SELECT username, public_key, ip_address, enabled FROM wg_peers ORDER BY username")
+        cur.execute("SELECT username, public_key, ip_address, enabled, internet_access FROM wg_peers ORDER BY username")
         db_wg_peers = cur.fetchall()
 
     users = []
@@ -1703,6 +1736,7 @@ def api_status(conn):
             "username": wp["username"],
             "ip": wp["ip_address"],
             "enabled": bool(wp["enabled"]),
+            "internet_access": bool(wp.get("internet_access", 0)),
             "endpoint": linfo["endpoint"],
             "handshake": linfo["handshake"],
             "rx": linfo["rx"],
@@ -1834,7 +1868,16 @@ def main(custom_argv=None, shared_conn=None):
         with conn.cursor() as cur:
             cur.execute("UPDATE wg_peers SET enabled=%s WHERE username=%s", (en, u))
         sync_wg_config(conn)
+        sync_wg_internet_firewall(conn)
         log_audit(conn, "WG_TOGGLE", u, f"Enabled={bool(en)}")
+        print("OK")
+    elif cmd == "--api-wg-internet":
+        u = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2] if len(argv) > 2 else "")
+        inet = 1 if (len(argv) > 3 and str(argv[3]).strip() in ("1", "true", "True", "yes", "on")) else 0
+        with conn.cursor() as cur:
+            cur.execute("UPDATE wg_peers SET internet_access=%s WHERE username=%s", (inet, u))
+        sync_wg_internet_firewall(conn)
+        log_audit(conn, "WG_INTERNET", u, f"Internet={bool(inet)}")
         print("OK")
     elif cmd == "--api-wg-settings":
         ep = re.sub(r"[^a-zA-Z0-9._-]", "", argv[2].strip())
