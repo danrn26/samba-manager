@@ -1,0 +1,91 @@
+* { box-sizing:border-box; font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; }
+body {
+  margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px;
+  background:radial-gradient(circle at 20% 20%, #1e3a8a 0%, #0f172a 48%, #090d16 100%);
+  color:#f3f4f6;
+}
+.win-login {
+  width:100%; max-width:395px; padding:32px 28px; border-radius:14px; position:relative;
+  background:rgba(32, 32, 32, 0.82); backdrop-filter:blur(24px);
+  border:1px solid rgba(255,255,255,0.12); box-shadow:0 24px 60px rgba(0,0,0,0.65);
+  text-align:center;
+}
+.lang-switch-top {
+  position:absolute; top:14px; right:14px; display:flex; gap:4px;
+}
+.lang-pill {
+  background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.16);
+  color:#e2e8f0; border-radius:6px; padding:3px 8px; font-size:.76rem; cursor:pointer; font-weight:600;
+}
+.lang-pill.active { background:#60cdff; color:#000; border-color:#60cdff; }
+.avatar {
+  width:74px; height:74px; border-radius:50%; margin:8px auto 14px;
+  background:linear-gradient(135deg, #60cdff, #0078d4);
+  display:flex; align-items:center; justify-content:center; font-size:2rem; color:#0b1120; font-weight:700;
+}
+h1 { margin:0 0 4px; font-size:1.35rem; font-weight:600; color:#fff; }
+p { margin:0 0 22px; font-size:.86rem; color:#a1a1aa; }
+input {
+  width:100%; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.14);
+  border-bottom:2px solid #60cdff; color:#fff; padding:10px 12px; border-radius:6px;
+  font-size:.94rem; margin-bottom:13px; text-align:left;
+}
+input:focus { outline:none; background:rgba(255,255,255,0.1); }
+button.submit-btn {
+  width:100%; background:#60cdff; color:#000; border:none; padding:10px;
+  border-radius:6px; font-weight:600; font-size:.94rem; cursor:pointer; margin-top:4px;
+}
+button.submit-btn:hover { background:#4cc2ff; }
+.err { background:rgba(239,68,68,.2); border:1px solid #ef4444; color:#fca5a5; padding:9px 12px; border-radius:6px; font-size:.84rem; margin-bottom:14px; }
+
+.admin-tabs-bar {
+  display:flex; align-items:center; gap:6px; padding:8px 14px;
+  background:var(--win-mica); border-bottom:1px solid var(--win-border);
+  flex-shrink:0; flex-wrap:wrap;
+}
+.admin-tab-btn {
+  display:inline-flex; align-items:center; gap:6px; padding:7px 14px;
+  background:transparent; color:var(--win-muted); border:1px solid transparent;
+  border-radius:7px; font-size:.84rem; font-weight:600; cursor:pointer;
+}
+.admin-tab-btn:hover { background:var(--win-hover); color:var(--win-text); }
+.admin-tab-btn.active {
+  background:var(--win-sel); color:var(--win-accent); border-color:var(--win-accent);
+}
+.admin-busy-bar {
+  display:none; padding:6px 14px; background:var(--win-sel);
+  border-bottom:1px solid var(--win-accent); font-size:.82rem; color:var(--win-accent);
+  font-weight:600; flex-shrink:0;
+}
+
+.np-wrap { display:flex; flex-direction:column; height:100%; background:var(--win-bg); }
+.np-toolbar {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;
+  padding:6px 10px; background:var(--win-layer); border-bottom:1px solid var(--win-border); flex-shrink:0;
+}
+.np-findbar {
+  display:none; align-items:center; gap:6px; flex-wrap:wrap;
+  padding:6px 10px; background:var(--win-mica); border-bottom:1px solid var(--win-border); flex-shrink:0;
+}
+.np-findbar.open { display:flex; }
+.np-findbar input { width:170px; padding:4px 8px; font-size:.82rem; }
+.np-editor {
+  flex:1; width:100%; border:none; outline:none; resize:none; padding:12px 14px;
+  background:var(--win-bg); color:var(--win-text);
+  font-family:'Cascadia Code','Fira Code','Consolas',monospace; font-size:14px; line-height:1.5;
+  white-space:pre-wrap; overflow:auto; tab-size:4; user-select:text;
+}
+.np-editor.nowrap { white-space:pre; }
+.np-editor.sans { font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; }
+.np-statusbar {
+  display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;
+  padding:4px 12px; background:var(--win-mica); border-top:1px solid var(--win-border);
+  font-size:.76rem; color:var(--win-muted); flex-shrink:0;
+}
+
+:root, [data-theme="dark"], [data-theme="mid"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+select, select option, select optgroup {
+  background-color: var(--win-menu) !important;
+  color: var(--win-text) !important;
+}
