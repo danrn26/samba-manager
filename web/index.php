@@ -1,0 +1,1748 @@
+<?php
+$is_https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['SERVER_PORT'] ?? '') == 443);
+session_set_cookie_params([
+    'lifetime' => 0,
+    'path' => '/',
+    'secure' => $is_https,
+    'httponly' => true,
+    'samesite' => 'Lax',
+]);
+session_start();
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: SAMEORIGIN');
+header('Referrer-Policy: same-origin');
+set_time_limit(300);
+if (empty($_SESSION['csrf'])) { $_SESSION['csrf'] = bin2hex(random_bytes(16)); }
+
+const APP_BASE = '/opt/samba-manager';
+const CFG_FILE = APP_BASE . '/config/mariadb.cnf';
+const TMP_UPLOAD_DIR = APP_BASE . '/tmp';
+const DEFAULT_UI_LANG = 'en';
+$app_version = is_file(APP_BASE . '/VERSION') ? trim(file_get_contents(APP_BASE . '/VERSION')) : '3.0.0';
+
+function call_mgr(array $args): array {
+    $sock = @stream_socket_client('unix:///run/samba-manager.sock', $errno, $errstr, 300);
+    if (!$sock) return [1, "Socket API unavailable: $errstr ($errno)"];
+    stream_set_timeout($sock, 300);
+    fwrite($sock, json_encode(array_values($args)) . "\n");
+    $raw = stream_get_contents($sock);
+    fclose($sock);
+    $res = json_decode($raw, true);
+    if (!is_array($res)) return [1, "Invalid response from Samba Manager daemon."];
+    return [(int)($res['rc'] ?? 1), (string)($res['out'] ?? '')];
+}
+
+$hostname = trim(gethostname() ?: 'srv1');
+$ip_addr = trim(shell_exec("hostname -I | awk '{print \$1}'") ?: '');
+
+if (isset($_GET['logout'])) {
+    session_destroy();
+    header('Location: /');
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login') {
+    $client_ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rl_file = TMP_UPLOAD_DIR . '/rl_' . hash('sha256', $client_ip) . '.json';
+    $now = time();
+    $rl = is_file($rl_file) ? (json_decode(@file_get_contents($rl_file), true) ?: []) : [];
+    $rl = array_values(array_filter($rl, fn($ts) => ($now - (int)$ts) < 900));
+
+    if (count($rl) >= 5) {
+        $login_err = 'Too many failed attempts. Please wait 15 minutes. / Trop de tentatives, patientez 15 min.';
+    } elseif (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) {
+        $login_err = 'Session expired / Session expirée.';
+    } else {
+        $u = trim($_POST['username'] ?? '');
+        $p = $_POST['password'] ?? '';
+        [$rc, $out] = call_mgr(['--api-auth', $u, $p]);
+        $auth = json_decode($out, true);
+        if ($rc === 0 && !empty($auth['ok'])) {
+            if (is_file($rl_file)) @unlink($rl_file);
+            session_regenerate_id(true);
+            $_SESSION['smb_user'] = $auth['user'];
+            $_SESSION['is_admin'] = !empty($auth['is_admin']);
+            $_SESSION['csrf'] = bin2hex(random_bytes(16));
+            header('Location: /');
+            exit;
+        }
+        $rl[] = $now;
+        if (!is_dir(TMP_UPLOAD_DIR)) @mkdir(TMP_UPLOAD_DIR, 0775, true);
+        @file_put_contents($rl_file, json_encode($rl));
+        error_log("SambaManager auth failure user=" . preg_replace('/[^a-zA-Z0-9._-]/', '_', $u) . " rhost={$client_ip}");
+        usleep(400000);
+        $login_err = $auth['error'] ?? ($out ?: 'Invalid credentials.');
+    }
+}
+
+if (empty($_SESSION['smb_user'])) {
+?>
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Login / Connexion — <?= htmlspecialchars($hostname) ?></title>
+<link rel="stylesheet" href="/css/desktop.css?v=3.3.6">
+</head>
+<body>
+  <div class="win-login">
+    <div class="lang-switch-top">
+      <button type="button" id="btn-lang-fr" class="lang-pill" onclick="setLoginLang('fr')">FR</button>
+      <button type="button" id="btn-lang-en" class="lang-pill" onclick="setLoginLang('en')">EN</button>
+    </div>
+    <div class="avatar">📁</div>
+    <h1><?= htmlspecialchars($hostname) ?></h1>
+    <p id="lbl-sub">Bureau &amp; Explorateur réseau &bull; Compte Samba</p>
+    <?php if (!empty($login_err)): ?><div class="err"><?= htmlspecialchars($login_err) ?></div><?php endif; ?>
+    <form method="post">
+      <input type="hidden" name="csrf" value="<?= $_SESSION['csrf'] ?>">
+      <input type="hidden" name="action" value="login">
+      <input id="inp-u" type="text" name="username" placeholder="Nom d'utilisateur Samba" required autofocus autocomplete="username">
+      <input id="inp-p" type="password" name="password" placeholder="Mot de passe" required autocomplete="current-password">
+      <button id="btn-sub" class="submit-btn" type="submit">Se connecter</button>
+    </form>
+  </div>
+<script>
+const DEF_LANG = <?= json_encode(DEFAULT_UI_LANG) ?>;
+function setLoginLang(l) {
+  localStorage.setItem('win_ui_lang', l);
+  document.getElementById('btn-lang-fr').classList.toggle('active', l === 'fr');
+  document.getElementById('btn-lang-en').classList.toggle('active', l === 'en');
+  if (l === 'en') {
+    document.getElementById('lbl-sub').textContent = 'Desktop & Network File Explorer • Samba Account';
+    document.getElementById('inp-u').placeholder = 'Samba username';
+    document.getElementById('inp-p').placeholder = 'Password';
+    document.getElementById('btn-sub').textContent = 'Sign in';
+  } else {
+    document.getElementById('lbl-sub').textContent = 'Bureau & Explorateur réseau • Compte Samba';
+    document.getElementById('inp-u').placeholder = "Nom d'utilisateur Samba";
+    document.getElementById('inp-p').placeholder = 'Mot de passe';
+    document.getElementById('btn-sub').textContent = 'Se connecter';
+  }
+}
+setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'en');
+</script>
+
+</body>
+</html>
+<?php
+    exit;
+}
+
+$cur_user = $_SESSION['smb_user'];
+$is_admin = !empty($_SESSION['is_admin']);
+
+if (isset($_GET['ajax_admin_status'])) {
+    require_once __DIR__ . '/api/admin.php';
+}
+
+if (isset($_GET['ajax_list'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    $sh = $_GET['share'] ?? 'home';
+    $pt = $_GET['path'] ?? '';
+    [$rc, $out] = call_mgr(['--api-files-list', $cur_user, $sh, $pt]);
+    if ($rc !== 0) {
+        echo json_encode(['ok' => false, 'error' => $out]);
+    } else {
+        $decoded = json_decode($out, true) ?: [];
+        $decoded['ok'] = true;
+        echo json_encode($decoded);
+    }
+    exit;
+}
+
+if (isset($_GET['download_file'])) {
+    ignore_user_abort(true);
+    $f_share = $_GET['share'] ?? 'home';
+    $f_rel = $_GET['download_file'];
+    [$rc, $out] = call_mgr(['--api-files-download', $cur_user, $f_share, $f_rel]);
+    $meta = json_decode($out, true);
+    if ($rc === 0 && !empty($meta['path']) && is_file($meta['path'])) {
+        register_shutdown_function(function() use ($meta) {
+            if (is_file($meta['path'])) @unlink($meta['path']);
+        });
+        $inline = !empty($_GET['inline']);
+        $mime = 'application/octet-stream';
+        if ($inline) {
+            $ext = strtolower(pathinfo($meta['name'], PATHINFO_EXTENSION));
+            $mimeMap = [
+                'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
+                'gif' => 'image/gif', 'webp' => 'image/webp', 'svg' => 'image/svg+xml',
+                'bmp' => 'image/bmp', 'pdf' => 'application/pdf'
+            ];
+            $mime = $mimeMap[$ext] ?? 'application/octet-stream';
+        }
+        $disp = $inline ? 'inline' : 'attachment';
+        header('Content-Type: ' . $mime);
+        header('Content-Disposition: ' . $disp . '; filename="' . str_replace(['"', "\r", "\n"], '', $meta['name']) . '"');
+        header('Content-Length: ' . (int)$meta['size']);
+        readfile($meta['path']);
+        exit;
+    }
+    http_response_code(404);
+    exit('File not found or access denied.');
+}
+
+if (isset($_GET['download_wg'])) {
+    $reqUser = trim($_GET['download_wg']);
+    $targetUser = ($is_admin && $reqUser !== '' && $reqUser !== '1') ? $reqUser : $cur_user;
+    [$rc, $out] = call_mgr(['--api-wg-user-config', $targetUser]);
+    $wg = json_decode($out, true);
+    if ($rc === 0 && !empty($wg['config_text'])) {
+        $fname = preg_replace('/[^a-zA-Z0-9._-]/', '_', $targetUser) . '-wg0.conf';
+        header('Content-Type: text/plain; charset=utf-8');
+        header('Content-Disposition: attachment; filename="' . $fname . '"');
+        header('Content-Length: ' . strlen($wg['config_text']));
+        echo $wg['config_text'];
+        exit;
+    }
+    http_response_code(404);
+    exit('WireGuard config unavailable.');
+}
+
+if (isset($_GET['download_id'])) {
+    if (!$is_admin) { http_response_code(403); exit('Admin access required.'); }
+    $id = (int)$_GET['download_id'];
+    $cfg = parse_ini_file(CFG_FILE);
+    $pdo = new PDO("mysql:host={$cfg['DB_HOST']};port={$cfg['DB_PORT']};dbname={$cfg['DB_NAME']};charset=utf8mb4", $cfg['DB_USER'], $cfg['DB_PASS']);
+    $stmt = $pdo->prepare("SELECT name, archive_blob, conf_bytes FROM backups WHERE id = ?");
+    $stmt->execute([$id]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($row && !empty($row['archive_blob'])) {
+        $base = basename($row['name']);
+        if (preg_match('/(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})/', $base, $m)) {
+            $fname = "backup_{$m[3]}-{$m[2]}-{$m[1]}_{$m[4]}-{$m[5]}.tar.gz";
+        } else {
+            $fname = preg_replace('/\.tar\.gz$/', '', $base) . '.tar.gz';
+        }
+        header('Content-Type: application/gzip');
+        header('Content-Disposition: attachment; filename="' . $fname . '"');
+        header('Content-Length: ' . (int)$row['conf_bytes']);
+        echo $row['archive_blob'];
+        exit;
+    }
+    http_response_code(404);
+    exit('Archive not found.');
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with($_POST['action'] ?? '', 'ajax_')) {
+    if (($_POST['action'] ?? '') === 'ajax_admin') {
+        require_once __DIR__ . '/api/admin.php';
+    }
+    require_once __DIR__ . '/api/desktop.php';
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $is_admin) {
+    if (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) {
+        $_SESSION['flash'] = ['err', 'Session expired.'];
+        header('Location: /');
+        exit;
+    }
+    $act = $_POST['action'] ?? '';
+    if ($act === 'add_user') { [$rc, $msg] = call_mgr(['--api-add-user', $_POST['user'] ?? '', $_POST['pass'] ?? '', (string)(int)($_POST['quota'] ?? 0)]); $_SESSION['flash'] = $rc === 0 ? ['ok', "User created / Utilisateur créé."] : ['err', $msg]; }
+    elseif ($act === 'passwd') { [$rc, $msg] = call_mgr(['--api-passwd', $_POST['user'] ?? '', $_POST['pass'] ?? '']); $_SESSION['flash'] = $rc === 0 ? ['ok', "Password updated / Mot de passe mis à jour."] : ['err', $msg]; }
+    elseif ($act === 'user_quota') { [$rc, $msg] = call_mgr(['--api-user-quota', $_POST['user'] ?? '', (string)(int)($_POST['quota'] ?? 0)]); $_SESSION['flash'] = $rc === 0 ? ['ok', "User quota updated / Quota utilisateur mis à jour."] : ['err', $msg]; }
+    elseif ($act === 'del_user') { [$rc, $msg] = call_mgr(['--api-del-user', $_POST['user'] ?? '', isset($_POST['del_dir']) ? '1' : '0']); $_SESSION['flash'] = $rc === 0 ? ['ok', "User deleted / Utilisateur supprimé."] : ['err', $msg]; }
+    elseif ($act === 'add_group') { [$rc, $msg] = call_mgr(['--api-add-group', $_POST['group'] ?? '', (string)(int)($_POST['quota'] ?? 0)]); $_SESSION['flash'] = $rc === 0 ? ['ok', "Group created / Groupe créé."] : ['err', $msg]; }
+    elseif ($act === 'group_member') { [$rc, $msg] = call_mgr(['--api-group-member', $_POST['mode'] ?? 'add', $_POST['group'] ?? '', $_POST['user'] ?? '']); $_SESSION['flash'] = $rc === 0 ? ['ok', "Members updated / Membres mis à jour."] : ['err', $msg]; }
+    elseif ($act === 'group_quota') { [$rc, $msg] = call_mgr(['--api-group-quota', $_POST['group'] ?? '', (string)(int)($_POST['quota'] ?? 0)]); $_SESSION['flash'] = $rc === 0 ? ['ok', "Group quota updated / Quota groupe mis à jour."] : ['err', $msg]; }
+    elseif ($act === 'del_group') { [$rc, $msg] = call_mgr(['--api-del-group', $_POST['group'] ?? '', isset($_POST['del_dir']) ? '1' : '0']); $_SESSION['flash'] = $rc === 0 ? ['ok', "Group deleted / Groupe supprimé."] : ['err', $msg]; }
+    elseif ($act === 'backup_manual') { [$rc, $msg] = call_mgr(['--api-backup-manual']); $_SESSION['flash'] = $rc === 0 ? ['ok', "Backup completed / Sauvegarde effectuée."] : ['err', $msg]; }
+    elseif ($act === 'restore') {
+        $scope = $_POST['restore_scope'] ?? 'all';
+        [$rc, $msg] = call_mgr(['--api-restore', (string)(int)($_POST['backup_id'] ?? 0), $scope]);
+        $_SESSION['flash'] = $rc === 0 ? ['ok', "Restore completed / Restauration effectuée."] : ['err', $msg];
+    }
+    elseif ($act === 'del_backup') { [$rc, $msg] = call_mgr(['--api-del-backup', (string)(int)($_POST['backup_id'] ?? 0)]); $_SESSION['flash'] = $rc === 0 ? ['ok', "Backup deleted / Sauvegarde supprimée."] : ['err', $msg]; }
+    elseif ($act === 'set_retention') { [$rc, $msg] = call_mgr(['--api-set-retention', (string)(int)($_POST['count'] ?? 10)]); $_SESSION['flash'] = $rc === 0 ? ['ok', "Retention saved / Rétention enregistrée."] : ['err', $msg]; }
+    elseif ($act === 'set_backup_dir') { [$rc, $msg] = call_mgr(['--api-set-backup-dir', $_POST['backup_dir'] ?? '']); $_SESSION['flash'] = $rc === 0 ? ['ok', "Backup path updated / Chemin de sauvegarde mis à jour."] : ['err', $msg]; }
+    elseif ($act === 'set_admins') { [$rc, $msg] = call_mgr(['--api-set-admins', $_POST['admin_users'] ?? '']); $_SESSION['flash'] = $rc === 0 ? ['ok', "Admins updated / Administrateurs mis à jour."] : ['err', $msg]; }
+    elseif ($act === 'set_schedule') {
+        $days = !empty($_POST['sched_days']) && is_array($_POST['sched_days']) ? implode(',', $_POST['sched_days']) : '*';
+        if (count($_POST['sched_days'] ?? []) === 7) $days = '*';
+        [$rc, $msg] = call_mgr(['--api-set-schedule', $days, $_POST['sched_time'] ?? '02:30']);
+        $_SESSION['flash'] = $rc === 0 ? ['ok', "Schedule saved / Planification enregistrée."] : ['err', $msg];
+    }
+    header('Location: /');
+    exit;
+}
+
+$flash = $_SESSION['flash'] ?? null;
+unset($_SESSION['flash']);
+
+$init_share = $_GET['share'] ?? 'home';
+$init_path = $_GET['path'] ?? '';
+[$fRc, $fJson] = call_mgr(['--api-files-list', $cur_user, $init_share, $init_path]);
+$fdata = json_decode($fJson, true) ?: [];
+if ($fRc !== 0 && !$flash) $flash = ['err', $fJson];
+
+$data = [];
+if ($is_admin) {
+    [$stRc, $rawJson] = call_mgr(['--api-status']);
+    if ($stRc !== 0 && !$flash) $flash = ['err', $rawJson];
+    $data = json_decode($rawJson, true) ?: [];
+}
+
+$week_days = ['Mon'=>'Lun / Mon', 'Tue'=>'Mar / Tue', 'Wed'=>'Mer / Wed', 'Thu'=>'Jeu / Thu', 'Fri'=>'Ven / Fri', 'Sat'=>'Sam / Sat', 'Sun'=>'Dim / Sun'];
+$cur_days = ($data['schedule']['days'] ?? '*') === '*' ? array_keys($week_days) : explode(',', $data['schedule']['days']);
+$disk_pct = (int)($data['disk']['used_pct'] ?? 0);
+$bdisk_pct = (int)($data['backup_disk']['used_pct'] ?? 0);
+$quota_presets = [0 => '∞', 5 => '5 GB', 10 => '10 GB', 25 => '25 GB', 50 => '50 GB', 100 => '100 GB', 250 => '250 GB', 500 => '500 GB'];
+?>
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Samba Desktop — <?= htmlspecialchars($hostname) ?></title>
+<script>
+(function() {
+  const savedTheme = localStorage.getItem('win_explorer_theme') || 'dark';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+})();
+</script>
+<style>
+:root, [data-theme="dark"] {
+  --desktop-bg:radial-gradient(circle at 22% 25%, #1d4ed8 0%, #0f172a 46%, #050811 100%);
+  --win-bg:#191919; --win-mica:#202020; --win-layer:#272727; --win-menu:#2b2b2b;
+  --win-hover:rgba(255,255,255,0.06); --win-sel:rgba(96,205,255,0.18);
+  --win-border:rgba(255,255,255,0.12); --win-text:#f3f3f3; --win-muted:#a0a0a0;
+  --win-accent:#60cdff; --win-accent-hover:#4cc2ff; --win-accent-fg:#000000;
+  --input-bg:rgba(255,255,255,0.04); --sec-btn:#383838; --sec-btn-hover:#484848;
+  --ok:#6ccb5f; --warn:#fce100; --danger:#ff99a4; --danger-btn:#c42b1c;
+  --shadow:0 22px 55px rgba(0,0,0,0.72);
+}
+[data-theme="mid"] {
+  --desktop-bg:linear-gradient(135deg, #1e293b 0%, #334155 50%, #0f172a 100%);
+  --win-bg:#2c323d; --win-mica:#242933; --win-layer:#343b48; --win-menu:#373f4d;
+  --win-hover:rgba(255,255,255,0.08); --win-sel:rgba(125,211,252,0.22);
+  --win-border:rgba(255,255,255,0.14); --win-text:#f1f5f9; --win-muted:#cbd5e1;
+  --win-accent:#7dd3fc; --win-accent-hover:#38bdf8; --win-accent-fg:#082f49;
+  --input-bg:rgba(15,23,42,0.28); --sec-btn:#424b5b; --sec-btn-hover:#525d70;
+  --ok:#4ade80; --warn:#facc15; --danger:#fda4af; --danger-btn:#dc2626;
+  --shadow:0 20px 50px rgba(0,0,0,0.5);
+}
+[data-theme="light"] {
+  --desktop-bg:linear-gradient(135deg, #60a5fa 0%, #93c5fd 45%, #dbeafe 100%);
+  --win-bg:#ffffff; --win-mica:#f3f4f6; --win-layer:#f9fafb; --win-menu:#ffffff;
+  --win-hover:rgba(0,0,0,0.05); --win-sel:rgba(0,120,212,0.13);
+  --win-border:rgba(0,0,0,0.12); --win-text:#111827; --win-muted:#4b5563;
+  --win-accent:#0067c0; --win-accent-hover:#005a9e; --win-accent-fg:#ffffff;
+  --input-bg:#ffffff; --sec-btn:#e5e7eb; --sec-btn-hover:#d1d5db;
+  --ok:#16a34a; --warn:#ca8a04; --danger:#dc2626; --danger-btn:#dc2626;
+  --shadow:0 18px 45px rgba(15,23,42,0.24);
+}
+
+* { box-sizing:border-box; font-family:'Segoe UI Variable','Segoe UI',system-ui,-apple-system,sans-serif; }
+body {
+  margin:0; width:100vw; height:100vh; overflow:hidden; position:relative;
+  background:var(--desktop-bg); color:var(--win-text); line-height:1.4; user-select:none;
+}
+
+.desktop-area {
+  position:absolute; inset:0 0 46px 0; padding:18px;
+  display:flex; flex-direction:column; flex-wrap:wrap; align-content:flex-start; gap:14px;
+  transition:outline .15s, background .15s;
+}
+.desktop-area.desktop-drop-active {
+  outline:2px dashed #60cdff;
+  outline-offset:-8px;
+  background:rgba(96, 205, 255, 0.08);
+}
+.desktop-drop-banner {
+  display:none; position:fixed; top:16px; left:50%; transform:translateX(-50%); z-index:96000;
+  background:rgba(15, 23, 42, 0.92); border:1px solid #60cdff; color:#fff;
+  padding:8px 18px; border-radius:20px; font-size:.86rem; font-weight:600;
+  box-shadow:0 10px 25px rgba(0,0,0,0.5); pointer-events:none;
+}
+.desktop-area.desktop-drop-active .desktop-drop-banner { display:block; }
+
+.desktop-icon {
+  width:98px; padding:10px 6px; border-radius:8px; position:relative;
+  display:flex; flex-direction:column; align-items:center; gap:6px;
+  text-align:center; cursor:pointer; color:#ffffff;
+  text-shadow:0 1px 4px rgba(0,0,0,0.85); transition:background .15s;
+}
+.desktop-icon:hover { background:rgba(255,255,255,0.16); }
+.desktop-icon .d-ico { font-size:2.35rem; line-height:1; position:relative; }
+.desktop-icon .d-shortcut-badge {
+  position:absolute; bottom:-2px; left:-4px; font-size:.75rem;
+  background:#0f172a; color:#60cdff; border:1px solid rgba(255,255,255,0.35);
+  border-radius:4px; padding:0 3px; line-height:1.1; text-shadow:none;
+}
+.desktop-icon .d-lbl { font-size:.8rem; font-weight:500; line-height:1.2; word-break:break-word; }
+.desktop-icon .d-del-btn {
+  display:none; position:absolute; top:3px; right:3px; width:20px; height:20px;
+  border-radius:50%; border:none; background:rgba(220,38,38,0.9); color:#fff;
+  font-size:.75rem; font-weight:700; cursor:pointer; align-items:center; justify-content:center;
+}
+.desktop-icon:hover .d-del-btn { display:flex; }
+
+.desktop-toast {
+  position:fixed; top:14px; right:14px; z-index:95000; max-width:440px;
+  padding:11px 16px; border-radius:8px; font-size:.86rem; font-weight:500;
+  box-shadow:0 12px 32px rgba(0,0,0,0.45); backdrop-filter:blur(16px);
+}
+.desktop-toast.ok { background:rgba(20, 83, 45, 0.92); border:1px solid var(--ok); color:#fff; }
+.desktop-toast.err { background:rgba(127, 29, 29, 0.92); border:1px solid #ef4444; color:#fff; }
+
+.os-window {
+  position:absolute; min-width:300px; min-height:260px;
+  max-width:100vw; max-height:calc(100vh - 46px);
+  background:var(--win-bg); border:1px solid var(--win-border);
+  border-radius:10px; box-shadow:var(--shadow);
+  display:flex; flex-direction:column; overflow:hidden; resize:both;
+}
+.os-window.no-resize { resize:none; }
+.os-window.maximized {
+  top:0 !important; left:0 !important;
+  width:100vw !important; height:calc(100vh - 46px) !important;
+  border-radius:0; resize:none;
+}
+.os-window.minimized { display:none !important; }
+.os-window.focused { border-color:var(--win-accent); }
+
+.os-win-header {
+  height:40px; background:var(--win-mica); border-bottom:1px solid var(--win-border);
+  display:flex; align-items:center; justify-content:space-between;
+  padding-left:12px; cursor:grab; flex-shrink:0;
+}
+.os-win-header:active { cursor:grabbing; }
+.os-win-title {
+  display:flex; align-items:center; gap:8px; font-size:.86rem; font-weight:600;
+  color:var(--win-text); pointer-events:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.os-win-controls { display:flex; height:100%; flex-shrink:0; }
+.os-ctrl-btn {
+  width:46px; height:100%; border:none; background:transparent; color:var(--win-muted);
+  font-size:.9rem; cursor:pointer; display:flex; align-items:center; justify-content:center;
+}
+.os-ctrl-btn:hover { background:var(--win-hover); color:var(--win-text); }
+.os-ctrl-btn.close:hover { background:#e81123; color:#ffffff; }
+
+.os-win-body {
+  flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden;
+  background:var(--win-bg); color:var(--win-text);
+}
+
+.taskbar {
+  position:fixed; bottom:0; left:0; width:100%; height:46px; z-index:99990;
+  background:rgba(20, 24, 34, 0.88); backdrop-filter:blur(22px);
+  border-top:1px solid rgba(255,255,255,0.14);
+  display:flex; align-items:center; padding:0 12px; gap:8px;
+}
+.start-btn {
+  display:inline-flex; align-items:center; gap:7px; padding:6px 13px;
+  background:linear-gradient(135deg, #38bdf8, #0284c7); color:#ffffff;
+  border:none; border-radius:6px; font-weight:600; font-size:.84rem; cursor:pointer;
+}
+.start-btn:hover { filter:brightness(1.08); }
+.taskbar-apps { display:flex; align-items:center; gap:6px; flex:1; min-width:0; overflow-x:auto; }
+.taskbar-app-btn {
+  display:inline-flex; align-items:center; gap:7px; padding:5px 12px; max-width:210px;
+  background:rgba(255,255,255,0.08); color:#f1f5f9;
+  border:1px solid rgba(255,255,255,0.10); border-bottom:2px solid #60cdff;
+  border-radius:6px; font-size:.81rem; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.taskbar-app-btn:hover { background:rgba(255,255,255,0.16); }
+.taskbar-app-btn.is-focused { background:rgba(96,205,255,0.22); font-weight:600; }
+.taskbar-app-btn.is-minimized { border-bottom-color:transparent; opacity:0.65; }
+
+.taskbar-tray { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+.tray-pill {
+  padding:4px 9px; border-radius:6px; background:rgba(255,255,255,0.08);
+  border:1px solid rgba(255,255,255,0.12); color:#f1f5f9; font-size:.79rem;
+}
+.tray-pill.on { color:#6ccb5f; }
+.tray-pill.off { color:#ff99a4; }
+.tray-lang-btn {
+  padding:4px 8px; border-radius:6px; background:rgba(255,255,255,0.1);
+  border:1px solid rgba(255,255,255,0.18); color:#60cdff; font-size:.78rem; font-weight:700; cursor:pointer;
+}
+.tray-lang-btn:hover { background:rgba(255,255,255,0.2); }
+.taskbar-clock { color:#f1f5f9; font-size:.77rem; text-align:right; line-height:1.2; padding:0 6px; }
+
+.start-menu {
+  display:none; position:fixed; bottom:54px; left:12px; width:345px; z-index:99995;
+  background:var(--win-menu); border:1px solid var(--win-border);
+  border-radius:12px; padding:14px; box-shadow:0 20px 50px rgba(0,0,0,0.65);
+}
+.start-menu.open { display:block; }
+.start-menu-header {
+  display:flex; align-items:center; justify-content:space-between;
+  padding-bottom:10px; margin-bottom:10px; border-bottom:1px solid var(--win-border);
+}
+.start-app-item {
+  display:flex; align-items:center; gap:10px; width:100%; padding:9px 10px;
+  background:transparent; border:none; border-radius:7px; color:var(--win-text);
+  font-size:.86rem; font-weight:500; text-align:left; cursor:pointer;
+}
+.start-app-item:hover { background:var(--win-hover); }
+
+.exp-tabs-bar {
+  display:flex; align-items:flex-end; gap:4px; background:var(--win-mica);
+  padding:6px 10px 0; border-bottom:1px solid var(--win-border); flex-shrink:0; flex-wrap:wrap;
+}
+.exp-tabs-strip { display:flex; align-items:flex-end; gap:4px; flex-wrap:wrap; }
+.win-tab {
+  display:inline-flex; align-items:center; gap:8px; padding:6px 12px; max-width:210px;
+  background:transparent; color:var(--win-muted); border:1px solid transparent; border-bottom:none;
+  border-radius:7px 7px 0 0; font-size:.82rem; font-weight:600; cursor:pointer;
+}
+.win-tab:hover { background:var(--win-hover); color:var(--win-text); }
+.win-tab.active { background:var(--win-layer); color:var(--win-text); border-color:var(--win-border); }
+.win-tab-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tab-close-btn {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:17px; height:17px; border-radius:4px; font-size:.8rem; color:var(--win-muted);
+  background:transparent; border:none; padding:0; cursor:pointer;
+}
+.tab-close-btn:hover { background:var(--win-hover); color:var(--win-text); }
+.new-tab-btn {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:28px; height:28px; margin-bottom:3px; border-radius:6px;
+  background:transparent; border:1px solid transparent; color:var(--win-text);
+  font-size:1.05rem; font-weight:600; cursor:pointer;
+}
+.new-tab-btn:hover { background:var(--win-hover); border-color:var(--win-border); }
+
+.win-commandbar {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;
+  background:var(--win-layer); padding:7px 12px; border-bottom:1px solid var(--win-border);
+  flex-shrink:0;
+}
+.win-cmd-group { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+.cmd-btn {
+  display:inline-flex; align-items:center; gap:5px; padding:5px 9px;
+  background:transparent; color:var(--win-text); border:1px solid transparent;
+  border-radius:6px; font-size:.81rem; font-weight:500; cursor:pointer; text-decoration:none;
+}
+.cmd-btn:hover:not(:disabled) { background:var(--win-hover); border-color:var(--win-border); }
+.cmd-btn:disabled { opacity:0.35; cursor:not-allowed; }
+.cmd-btn.primary { background:var(--win-accent); color:var(--win-accent-fg); font-weight:600; }
+.cmd-btn.primary:hover { background:var(--win-accent-hover); }
+.cmd-btn.paste-ready:not(:disabled) { border-color:var(--win-accent); background:var(--win-sel); color:var(--win-accent); }
+.cmd-btn.danger-txt:hover:not(:disabled) { background:rgba(220,38,38,0.16); color:var(--danger); }
+.cmd-sep { width:1px; height:18px; background:var(--win-border); margin:0 2px; }
+
+.win-navbar {
+  display:grid; grid-template-columns:auto 1fr 220px; align-items:center; gap:8px;
+  background:var(--win-bg); padding:7px 12px; border-bottom:1px solid var(--win-border);
+  flex-shrink:0;
+}
+.nav-arrows { display:flex; align-items:center; gap:4px; }
+.address-box {
+  display:flex; align-items:center; gap:5px; flex-wrap:wrap; min-height:32px;
+  background:var(--input-bg); border:1px solid var(--win-border);
+  border-radius:6px; padding:3px 9px; font-size:.83rem;
+}
+.address-box a {
+  color:var(--win-text); text-decoration:none; padding:2px 5px; border-radius:4px; cursor:pointer;
+}
+.address-box a:hover { background:var(--win-hover); color:var(--win-accent); }
+.search-box input {
+  width:100%; background:var(--input-bg); border:1px solid var(--win-border);
+  color:var(--win-text); padding:5px 9px; border-radius:6px; font-size:.82rem;
+}
+.search-box input:focus { outline:none; border-color:var(--win-accent); }
+
+.win-body { display:grid; grid-template-columns:220px 1fr; flex:1; min-height:0; overflow:hidden; }
+.win-sidebar {
+  background:var(--win-mica); border-right:1px solid var(--win-border);
+  padding:8px 6px; display:flex; flex-direction:column; justify-content:space-between;
+  overflow-y:auto;
+}
+.side-title { font-size:.72rem; font-weight:600; color:var(--win-muted); padding:6px 10px 4px; text-transform:uppercase; letter-spacing:.04em; }
+.side-item {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:6px 10px; border-radius:6px; color:var(--win-text); text-decoration:none;
+  font-size:.83rem; margin-bottom:2px; position:relative; cursor:pointer;
+}
+.side-item-left { display:flex; align-items:center; gap:8px; min-width:0; }
+.side-item-left span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.side-item:hover { background:var(--win-hover); }
+.side-item.active { background:var(--win-sel); font-weight:600; }
+.side-item.active::before {
+  content:''; position:absolute; left:0; top:6px; bottom:6px; width:3px;
+  background:var(--win-accent); border-radius:3px;
+}
+.unpin-btn {
+  opacity:0; background:transparent; border:none; color:var(--win-muted);
+  font-size:.9rem; cursor:pointer; padding:0 4px; border-radius:4px;
+}
+.side-item:hover .unpin-btn { opacity:1; }
+.unpin-btn:hover { color:var(--danger); background:var(--win-hover); }
+
+.side-quota {
+  margin-top:12px; padding:10px; background:var(--input-bg);
+  border:1px solid var(--win-border); border-radius:8px; font-size:.78rem; cursor:pointer;
+}
+.side-quota:hover { border-color:var(--win-accent); }
+
+.internal-drop-target {
+  outline:2px dashed var(--win-accent) !important;
+  background:var(--win-sel) !important;
+}
+
+.win-main {
+  position:relative; display:flex; flex-direction:column; background:var(--win-bg);
+  overflow:hidden; user-select:none;
+}
+.files-scroll-area { flex:1; overflow-y:auto; position:relative; }
+.lasso-box {
+  display:none; position:fixed; z-index:99980; pointer-events:none;
+  border:1px solid var(--win-accent); background:rgba(96, 205, 255, 0.22);
+}
+.drop-overlay {
+  display:none; position:absolute; inset:10px; z-index:40;
+  background:rgba(25, 45, 70, 0.90); border:2px dashed var(--win-accent);
+  border-radius:10px; align-items:center; justify-content:center; flex-direction:column;
+  text-align:center; pointer-events:none; color:#fff;
+}
+.win-main.drag-over .drop-overlay { display:flex; }
+
+.win-table { width:100%; border-collapse:collapse; font-size:.84rem; table-layout:fixed; }
+.win-table th {
+  padding:7px 10px; text-align:left; font-weight:500; color:var(--win-muted);
+  border-bottom:1px solid var(--win-border); border-right:1px solid var(--win-border);
+  background:var(--win-bg); user-select:none; position:sticky; top:0; z-index:5;
+}
+.win-table th.sortable { cursor:pointer; }
+.win-table th.sortable:hover { background:var(--win-hover); color:var(--win-text); }
+.win-table th.sort-active { color:var(--win-accent); font-weight:600; }
+.sort-arrow { font-size:.72rem; margin-left:4px; opacity:.85; }
+.win-table td { padding:6px 10px; border-bottom:1px solid var(--win-border); vertical-align:middle; word-wrap:break-word; }
+.file-row { cursor:pointer; user-select:none; }
+.file-row:hover td { background:var(--win-hover); }
+.file-row.selected td { background:var(--win-sel); }
+.file-row.cut-ghost { opacity:0.48; }
+.item-name-cell { display:flex; align-items:center; gap:8px; }
+.item-name-cell a { color:var(--win-text); text-decoration:none; font-weight:500; cursor:pointer; }
+.item-name-cell a:hover { color:var(--win-accent); text-decoration:underline; }
+
+.win-grid { display:none; grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); gap:10px; padding:14px; }
+.win-grid.active { display:grid; }
+.grid-card {
+  display:flex; flex-direction:column; align-items:center; text-align:center;
+  padding:10px 6px; border-radius:8px; border:1px solid transparent; cursor:pointer; user-select:none;
+}
+.grid-card:hover { background:var(--win-hover); }
+.grid-card.selected { background:var(--win-sel); border-color:var(--win-accent); }
+.grid-card.cut-ghost { opacity:0.48; }
+.grid-card .big-ico { font-size:2.2rem; margin-bottom:5px; }
+.grid-card .grid-lbl { font-size:.8rem; word-break:break-word; line-height:1.25; }
+
+.win-statusbar {
+  display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;
+  padding:5px 14px; background:var(--win-mica); border-top:1px solid var(--win-border);
+  font-size:.76rem; color:var(--win-muted); flex-shrink:0;
+}
+.upload-progress {
+  display:none; padding:8px 12px; background:var(--win-sel);
+  border-bottom:1px solid var(--win-accent); font-size:.82rem; flex-shrink:0;
+}
+
+.calc-wrap {
+  display:flex; flex-direction:column; height:100%; padding:12px; gap:10px; background:var(--win-mica);
+}
+.calc-display {
+  background:var(--win-bg); border:1px solid var(--win-border); border-radius:8px;
+  padding:10px 14px; text-align:right; display:flex; flex-direction:column; justify-content:space-between;
+  min-height:84px;
+}
+.calc-expr {
+  font-size:.82rem; color:var(--win-muted); min-height:18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.calc-val {
+  font-size:1.95rem; font-weight:700; color:var(--win-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.calc-keys {
+  display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; flex:1;
+}
+.calc-btn {
+  border:1px solid var(--win-border); border-radius:7px; font-size:1.05rem; font-weight:600;
+  background:var(--win-layer); color:var(--win-text); cursor:pointer;
+  display:flex; align-items:center; justify-content:center; transition:background .1s;
+}
+.calc-btn:hover { background:var(--win-hover); }
+.calc-btn.op { background:var(--sec-btn); color:var(--win-accent); }
+.calc-btn.op:hover { background:var(--sec-btn-hover); }
+.calc-btn.eq { background:var(--win-accent); color:var(--win-accent-fg); border-color:var(--win-accent); }
+.calc-btn.eq:hover { background:var(--win-accent-hover); }
+.calc-btn.clr { color:var(--danger); }
+
+.ctx-menu {
+  display:none; position:fixed; z-index:99998; min-width:245px;
+  background:var(--win-menu); border:1px solid var(--win-border);
+  border-radius:8px; padding:5px; box-shadow:0 12px 32px rgba(0,0,0,0.5);
+}
+.ctx-item {
+  display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%;
+  background:transparent; border:none; color:var(--win-text); padding:7px 12px;
+  border-radius:5px; font-size:.83rem; text-align:left; cursor:pointer;
+}
+.ctx-item:hover { background:var(--win-hover); }
+.ctx-item.danger { color:var(--danger); }
+.ctx-sep { height:1px; background:var(--win-border); margin:4px 0; }
+
+.win-modal-bg {
+  display:none; position:fixed; inset:0; z-index:99996;
+  background:rgba(0,0,0,0.55); align-items:center; justify-content:center; padding:16px;
+}
+.win-modal-bg.open { display:flex; }
+.win-modal {
+  width:100%; max-width:410px; background:var(--win-menu); border:1px solid var(--win-border);
+  border-radius:10px; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.55);
+}
+.win-modal h3 { margin:0 0 12px; font-size:1.05rem; color:var(--win-text); }
+
+.admin-pad { padding:18px; overflow-y:auto; flex:1; user-select:text; }
+.settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+@media (max-width:720px) { .settings-grid { grid-template-columns:1fr; } }
+.settings-section {
+  background:var(--win-layer); border:1px solid var(--win-border);
+  border-radius:10px; padding:15px;
+}
+.settings-section h4 { margin:0 0 10px; font-size:.94rem; color:var(--win-text); display:flex; align-items:center; gap:6px; }
+.theme-cards { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
+.theme-card-btn {
+  display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 6px;
+  border-radius:8px; border:2px solid var(--win-border); background:var(--win-bg);
+  color:var(--win-text); font-size:.82rem; font-weight:600; cursor:pointer;
+}
+.theme-card-btn:hover { border-color:var(--win-accent); }
+.theme-card-btn.active { border-color:var(--win-accent); background:var(--win-sel); color:var(--win-accent); }
+.theme-swatch { width:34px; height:20px; border-radius:4px; border:1px solid rgba(128,128,128,0.4); }
+.quota-detail-row {
+  padding:10px; border-radius:8px; background:var(--win-bg);
+  border:1px solid var(--win-border); margin-bottom:8px; font-size:.82rem;
+}
+
+.kpi-grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; margin-bottom:16px; }
+.kpi { background:var(--win-layer); border:1px solid var(--win-border); border-radius:8px; padding:12px 14px; }
+.kpi span { font-size:.74rem; color:var(--win-muted); text-transform:uppercase; }
+.kpi strong { display:block; font-size:1.18rem; margin-top:4px; }
+.two-col { display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:start; }
+@media (max-width:1050px) { .two-col, .kpi-grid { grid-template-columns:1fr; } }
+
+.card { background:var(--win-layer); border:1px solid var(--win-border); border-radius:10px; padding:16px; margin-bottom:16px; }
+.card-header { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--win-border); padding-bottom:9px; margin-bottom:12px; }
+.card-header h2 { margin:0; font-size:1.02rem; color:var(--win-accent); }
+
+.add-bar { display:grid; grid-template-columns:1fr 1fr 95px auto; gap:8px; background:var(--win-mica); padding:9px; border-radius:8px; border:1px solid var(--win-border); margin-bottom:12px; }
+.add-bar.group-bar { grid-template-columns:1fr 105px auto; }
+
+.bar { width:100%; height:6px; background:rgba(128,128,128,0.25); border-radius:4px; overflow:hidden; margin-top:5px; }
+.bar > div { height:100%; background:var(--ok); }
+.bar.warn > div { background:var(--warn); }
+.bar.crit > div { background:#ef4444; }
+
+.act-stack { display:flex; flex-direction:column; gap:6px; }
+.act-row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.drawer { display:none; margin-top:8px; padding:10px; background:var(--win-mica); border:1px solid var(--win-border); border-radius:8px; }
+.drawer.open { display:block; }
+.drawer.danger-box { border-color:rgba(239,68,68,.55); background:rgba(220,38,38,.12); }
+.preset-grid { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; }
+.preset-btn { background:var(--win-bg); color:var(--win-text); border:1px solid var(--win-border); padding:3px 7px; border-radius:5px; font-size:.76rem; cursor:pointer; }
+.preset-btn:hover { border-color:var(--win-accent); color:var(--win-accent); }
+
+.member-chip-list, .restore-list { display:flex; flex-wrap:wrap; gap:6px; }
+.member-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:6px; font-size:.82rem; font-weight:600; border:1px solid var(--win-border); background:var(--win-bg); color:var(--win-muted); cursor:pointer; }
+.member-chip.in-group { border-color:var(--ok); color:var(--win-text); background:rgba(108,203,95,.14); }
+.restore-item-btn { background:var(--win-bg); color:var(--win-text); border:1px solid var(--win-border); padding:5px 10px; border-radius:6px; font-size:.82rem; font-weight:600; cursor:pointer; }
+.restore-item-btn:hover { border-color:var(--win-accent); color:var(--win-accent); }
+
+input[type="text"], input[type="password"], input[type="number"], input[type="time"], select {
+  background:var(--input-bg); border:1px solid var(--win-border); color:var(--win-text);
+  padding:7px 10px; border-radius:6px; font-size:.84rem; width:100%;
+}
+input[type="checkbox"] { width:auto; }
+.w-num { width:84px; }
+.w-pass { width:145px; }
+
+button.btn-win, a.btn-win {
+  background:var(--win-accent); color:var(--win-accent-fg); border:none; padding:6px 12px;
+  border-radius:6px; font-weight:600; cursor:pointer; font-size:.82rem;
+  text-decoration:none; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap;
+}
+button.btn-win:hover, a.btn-win:hover { background:var(--win-accent-hover); }
+button.btn-win.danger { background:var(--danger-btn); color:#fff; }
+button.btn-win.sec, a.btn-win.sec { background:var(--sec-btn); color:var(--win-text); }
+button.btn-win.sec:hover, a.btn-win.sec:hover { background:var(--sec-btn-hover); }
+button.active-toggle { outline:2px solid var(--win-accent); }
+
+.tag { display:inline-flex; align-items:center; gap:4px; background:var(--win-bg); border:1px solid var(--win-border); padding:3px 8px; border-radius:6px; font-size:.8rem; margin:2px; }
+.tag.plan { border-color:var(--win-accent); color:var(--win-accent); }
+.tip-badge { position:relative; display:inline-flex; align-items:center; gap:5px; background:var(--win-bg); border:1px solid var(--win-border); padding:4px 10px; border-radius:6px; font-size:.82rem; font-weight:600; cursor:help; margin:2px; }
+.tip-badge .tip-box { visibility:hidden; opacity:0; position:absolute; bottom:125%; left:50%; transform:translateX(-50%); background:#111; color:#fff; border:1px solid var(--win-accent); padding:8px 12px; border-radius:8px; font-size:.8rem; font-weight:400; white-space:nowrap; z-index:50; transition:opacity .15s; pointer-events:none; }
+.tip-badge:hover .tip-box { visibility:visible; opacity:1; }
+
+.day-grid { display:grid; grid-template-columns:repeat(7, 1fr); gap:6px; margin:10px 0; }
+.day-chk { display:flex; align-items:center; justify-content:center; gap:4px; background:var(--win-bg); border:1px solid var(--win-border); padding:6px; border-radius:6px; font-size:.8rem; cursor:pointer; }
+
+.admin-tabs-bar {
+  display:flex; align-items:center; gap:6px; padding:8px 14px;
+  background:var(--win-mica); border-bottom:1px solid var(--win-border);
+  flex-shrink:0; flex-wrap:wrap;
+}
+.admin-tab-btn {
+  display:inline-flex; align-items:center; gap:6px; padding:7px 14px;
+  background:transparent; color:var(--win-muted); border:1px solid transparent;
+  border-radius:7px; font-size:.84rem; font-weight:600; cursor:pointer;
+}
+.admin-tab-btn:hover { background:var(--win-hover); color:var(--win-text); }
+.admin-tab-btn.active {
+  background:var(--win-sel); color:var(--win-accent); border-color:var(--win-accent);
+}
+.admin-busy-bar {
+  display:none; padding:6px 14px; background:var(--win-sel);
+  border-bottom:1px solid var(--win-accent); font-size:.82rem; color:var(--win-accent);
+  font-weight:600; flex-shrink:0;
+}
+
+.np-wrap { display:flex; flex-direction:column; height:100%; background:var(--win-bg); }
+.np-toolbar {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px;
+  padding:5px 8px; background:var(--win-layer); border-bottom:1px solid var(--win-border); flex-shrink:0;
+}
+.np-subbar {
+  display:flex; align-items:center; gap:5px; flex-wrap:wrap;
+  padding:4px 8px; background:var(--win-mica); border-bottom:1px solid var(--win-border); flex-shrink:0;
+  font-size:.78rem;
+}
+.np-findbar {
+  display:none; align-items:center; gap:6px; flex-wrap:wrap;
+  padding:6px 10px; background:var(--win-mica); border-bottom:1px solid var(--win-border); flex-shrink:0;
+}
+.np-findbar.open { display:flex; }
+.np-findbar input[type="text"] { width:165px; padding:4px 8px; font-size:.82rem; }
+.np-match-cnt { font-size:.78rem; color:var(--win-muted); min-width:56px; text-align:center; }
+.np-body-split { flex:1; min-height:0; display:flex; overflow:hidden; position:relative; }
+.np-gutter {
+  width:46px; padding:12px 6px 12px 4px; text-align:right; overflow:hidden; flex-shrink:0;
+  background:var(--win-mica); color:var(--win-muted); border-right:1px solid var(--win-border);
+  font-family:'Cascadia Code','Fira Code','Consolas',monospace; font-size:14px; line-height:1.5;
+  user-select:none; white-space:pre;
+}
+.np-gutter.hidden { display:none; }
+.np-editor {
+  flex:1; width:100%; border:none; outline:none; resize:none; padding:12px 14px;
+  background:var(--win-bg); color:var(--win-text);
+  font-family:'Cascadia Code','Fira Code','Consolas',monospace; font-size:14px; line-height:1.5;
+  white-space:pre-wrap; overflow:auto; tab-size:4; user-select:text;
+}
+.np-editor.nowrap { white-space:pre; }
+.np-editor.sans { font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif; }
+.np-editor.serif { font-family:Georgia,'Times New Roman',serif; }
+.np-statusbar {
+  display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;
+  padding:4px 12px; background:var(--win-mica); border-top:1px solid var(--win-border);
+  font-size:.76rem; color:var(--win-muted); flex-shrink:0;
+}
+.np-open-list { max-height:280px; overflow-y:auto; border:1px solid var(--win-border); border-radius:6px; background:var(--win-bg); margin:8px 0; }
+.np-open-row { display:flex; align-items:center; justify-content:space-between; padding:6px 10px; border-bottom:1px solid var(--win-border); cursor:pointer; font-size:.83rem; }
+.np-open-row:hover { background:var(--win-hover); }
+.wg-qr-box {
+  background:#ffffff; padding:12px; border-radius:10px; display:inline-flex;
+  align-items:center; justify-content:center; margin:8px auto;
+}
+.wg-qr-box svg { width:210px; height:210px; display:block; }
+.wg-conf-pre {
+  background:var(--win-bg); border:1px solid var(--win-border); border-radius:6px;
+  padding:10px; font-family:Consolas,monospace; font-size:.78rem; color:var(--win-text);
+  white-space:pre-wrap; word-break:break-all; max-height:190px; overflow-y:auto; user-select:text; text-align:left;
+}
+
+:root, [data-theme="dark"], [data-theme="mid"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+select, select option, select optgroup {
+  background-color: var(--win-menu) !important;
+  color: var(--win-text) !important;
+}
+</style>
+</head>
+<body>
+
+<?php if ($flash): ?>
+  <div id="desktop-flash" class="desktop-toast <?= $flash[0] ?>"><?= htmlspecialchars($flash[1]) ?></div>
+<?php endif; ?>
+<div id="ajax-flash" class="desktop-toast err" style="display:none"></div>
+
+<div id="desktop-area" class="desktop-area">
+  <div class="desktop-drop-banner" data-i18n="desk_drop_hint">🔗 Relâcher sur le Bureau pour créer un raccourci</div>
+
+  <div class="desktop-icon" onclick="openExplorerWindow('home', '', null)">
+    <span class="d-ico">📁</span>
+    <span class="d-lbl" data-i18n="desk_explorer">Explorateur</span>
+  </div>
+
+  <div class="desktop-icon" onclick="openExplorerWindow('public', '', 'Public')">
+    <span class="d-ico">🌐</span>
+    <span class="d-lbl">Public</span>
+  </div>
+
+  <div class="desktop-icon" onclick="openNotepadWindow()">
+    <span class="d-ico">📝</span>
+    <span class="d-lbl" data-i18n="desk_notepad">Bloc-notes</span>
+  </div>
+
+  <div class="desktop-icon" onclick="openCalculatorWindow()">
+    <span class="d-ico">🧮</span>
+    <span class="d-lbl" data-i18n="desk_calc">Calculatrice</span>
+  </div>
+
+  <div class="desktop-icon" onclick="openSettingsWindow()">
+    <span class="d-ico">⚙️</span>
+    <span class="d-lbl" data-i18n="desk_settings">Paramètres</span>
+  </div>
+
+  <?php if ($is_admin): ?>
+  <div class="desktop-icon" onclick="openAdminWindow('users')">
+    <span class="d-ico">🛡️</span>
+    <span class="d-lbl" data-i18n="desk_admin">Administration</span>
+  </div>
+  <?php endif; ?>
+
+  <div id="desktop-shortcuts-container" style="display:contents"></div>
+</div>
+
+<input id="picker-files" type="file" multiple style="display:none" onchange="handlePickerFiles(this.files)">
+<input id="picker-folder" type="file" webkitdirectory directory multiple style="display:none" onchange="handlePickerFiles(this.files)">
+<div id="lasso-box" class="lasso-box"></div>
+
+<div id="start-menu" class="start-menu">
+  <div class="start-menu-header">
+    <div>
+      <strong>👤 <?= htmlspecialchars($cur_user) ?></strong><br>
+      <small style="color:var(--win-muted)">\\<?= htmlspecialchars($hostname) ?> (<?= htmlspecialchars($ip_addr) ?>)</small><br><small style="color:var(--win-accent)">Samba Manager v<?= htmlspecialchars($app_version) ?></small>
+    </div>
+    <a class="btn-win danger" href="?logout=1" data-i18n="logout">Déconnexion</a>
+  </div>
+  <button type="button" class="start-app-item" onclick="toggleStartMenu(false); openExplorerWindow('home', '', null)">📁 <span data-i18n="sm_new_exp">Nouvelle fenêtre Explorateur</span></button>
+  <button type="button" class="start-app-item" onclick="toggleStartMenu(false); openExplorerWindow('public', '', 'Public')">🌐 <span data-i18n="sm_public">Partage Public</span></button>
+  <button type="button" class="start-app-item" onclick="toggleStartMenu(false); openNotepadWindow()">📝 <span data-i18n="desk_notepad">Bloc-notes</span></button>
+  <button type="button" class="start-app-item" onclick="toggleStartMenu(false); openCalculatorWindow()">🧮 <span data-i18n="desk_calc">Calculatrice</span></button>
+  <button type="button" class="start-app-item" onclick="toggleStartMenu(false); openSettingsWindow()">⚙️ <span data-i18n="sm_settings">Paramètres, Langue &amp; Quotas</span></button>
+  <?php if ($is_admin): ?>
+    <div class="ctx-sep"></div>
+    <button type="button" class="start-app-item" onclick="toggleStartMenu(false); openAdminWindow('users')">🛡️ <span data-i18n="desk_admin">Administration</span></button>
+  <?php endif; ?>
+</div>
+
+<div class="taskbar">
+  <button type="button" class="start-btn" onclick="toggleStartMenu()">⊞ <span data-i18n="start">Démarrer</span></button>
+  <button type="button" class="taskbar-app-btn" style="border-bottom-color:transparent" onclick="openExplorerWindow('home', '', null)">+ 📁 <span data-i18n="tb_win">Fenêtre</span></button>
+  <div id="taskbar-apps" class="taskbar-apps"></div>
+  <div class="taskbar-tray">
+    <?php if ($is_admin): ?>
+      <span class="tray-pill <?= !empty($data['services']['smbd']) ? 'on' : 'off' ?>">SMB : <?= !empty($data['services']['smbd']) ? 'OK' : 'OFF' ?></span>
+      <span class="tray-pill <?= !empty($data['services']['wg']) ? 'on' : 'off' ?>" style="cursor:pointer" onclick="openAdminWindow('vpn')">VPN : <?= !empty($data['services']['wg']) ? 'OK' : 'OFF' ?></span>
+    <?php endif; ?>
+    <button type="button" id="tray-lang-toggle" class="tray-lang-btn" onclick="toggleLanguage()" title="Switch language / Changer de langue">FR</button>
+    <span class="tray-pill" style="cursor:pointer" onclick="openSettingsWindow()">👤 <?= htmlspecialchars($cur_user) ?></span>
+    <a class="btn-win danger" style="padding:4px 9px;font-size:.78rem" href="?logout=1" data-i18n="quit">Quitter</a>
+    <div id="taskbar-clock" class="taskbar-clock"></div>
+  </div>
+</div>
+
+<template id="tpl-explorer-body">
+  <div class="exp-tabs-bar">
+    <div class="exp-tabs-strip"></div>
+    <button type="button" class="new-tab-btn" title="+">+</button>
+  </div>
+
+  <div class="win-commandbar">
+    <div class="win-cmd-group">
+      <button type="button" class="cmd-btn primary act-mkdir">➕ <span data-i18n="cmd_new_folder">Nouveau dossier</span></button>
+      <div class="cmd-sep"></div>
+      <button type="button" class="cmd-btn act-up-files">📄 <span data-i18n="cmd_up_files">Importer fichiers</span></button>
+      <button type="button" class="cmd-btn act-up-folder">📂 <span data-i18n="cmd_up_folder">Importer dossier</span></button>
+      <div class="cmd-sep"></div>
+      <button type="button" class="cmd-btn act-cut" disabled>✂️ <span data-i18n="cmd_cut">Couper</span></button>
+      <button type="button" class="cmd-btn act-copy" disabled>📋 <span data-i18n="cmd_copy">Copier</span></button>
+      <button type="button" class="cmd-btn act-paste" disabled>📥 <span data-i18n="cmd_paste">Coller</span></button>
+      <div class="cmd-sep"></div>
+      <button type="button" class="cmd-btn act-rename" disabled>✏️ <span data-i18n="cmd_rename">Renommer</span></button>
+      <button type="button" class="cmd-btn act-pin" disabled>📌 Quick Access</button>
+      <button type="button" class="cmd-btn act-download" disabled>⬇️ <span data-i18n="cmd_dl">Télécharger</span></button>
+      <button type="button" class="cmd-btn danger-txt act-delete" disabled>🗑️ <span data-i18n="cmd_del">Supprimer</span></button>
+    </div>
+    <div class="win-cmd-group">
+      <button type="button" class="cmd-btn act-sel-all">☑️ <span data-i18n="cmd_all">Tout</span></button>
+      <button type="button" class="cmd-btn act-view-list">☰ <span data-i18n="cmd_details">Détails</span></button>
+      <button type="button" class="cmd-btn act-view-grid">⊞ <span data-i18n="cmd_icons">Icônes</span></button>
+      <button type="button" class="cmd-btn act-reload">🔄</button>
+    </div>
+  </div>
+
+  <div class="upload-progress">
+    <strong class="upload-status-text">...</strong>
+    <div class="bar"><div class="upload-bar-fill" style="width:0%"></div></div>
+  </div>
+
+  <div class="win-navbar">
+    <div class="nav-arrows">
+      <button type="button" class="cmd-btn act-nav-up" disabled>⬆️</button>
+    </div>
+    <div class="address-box"></div>
+    <div class="search-box">
+      <input type="text" class="filter-input" data-i18n-ph="filter_ph" placeholder="🔍 Filtrer dans ce dossier...">
+    </div>
+  </div>
+
+  <div class="win-body">
+    <aside class="win-sidebar">
+      <div>
+        <div class="side-title" data-i18n="side_shares">Partages réseau</div>
+        <div class="shares-sidebar-list"></div>
+
+        <div class="quick-access-section" style="display:none;margin-top:10px">
+          <div class="side-title">📌 <span data-i18n="side_qa">Accès rapide</span></div>
+          <div class="quick-access-list"></div>
+        </div>
+      </div>
+
+      <div class="side-quota" onclick="openSettingsWindow()">
+        <div style="display:flex;justify-content:space-between;align-items:center;color:var(--win-muted);margin-bottom:4px">
+          <span data-i18n="side_quota">Mon espace personnel</span>
+          <span>⚙️</span>
+        </div>
+        <strong class="sidebar-quota-text">...</strong>
+        <div class="bar sidebar-quota-bar" style="display:none"><div class="sidebar-quota-fill" style="width:0%"></div></div>
+      </div>
+    </aside>
+
+    <main class="win-main explorer-dropzone">
+      <div class="drop-overlay">
+        <div style="font-size:2.4rem;margin-bottom:8px">📥</div>
+        <strong style="font-size:1.05rem;color:#60cdff" data-i18n="drop_title">Déposez vos fichiers ou dossiers ici</strong>
+        <span class="drop-target-label" style="font-size:.84rem;color:#e2e8f0;margin-top:4px"></span>
+      </div>
+
+      <div class="files-scroll-area">
+        <div class="view-list">
+          <table class="win-table">
+            <colgroup>
+              <col style="width:4%">
+              <col style="width:36%">
+              <col style="width:14%">
+              <col style="width:18%">
+              <col style="width:15%">
+              <col style="width:13%">
+            </colgroup>
+            <thead>
+              <tr>
+                <th style="text-align:center"><input type="checkbox" class="chk-select-all"></th>
+                <th class="sortable" data-sort="name"><span data-i18n="col_name">Nom</span> <span class="sort-arrow sort-ind-name"></span></th>
+                <th class="sortable" data-sort="owner"><span data-i18n="col_owner">Propriétaire</span> <span class="sort-arrow sort-ind-owner"></span></th>
+                <th class="sortable" data-sort="mtime"><span data-i18n="col_mtime">Modifié le</span> <span class="sort-arrow sort-ind-mtime"></span></th>
+                <th class="sortable" data-sort="type"><span data-i18n="col_type">Type</span> <span class="sort-arrow sort-ind-type"></span></th>
+                <th class="sortable" data-sort="size"><span data-i18n="col_size">Taille</span> <span class="sort-arrow sort-ind-size"></span></th>
+              </tr>
+            </thead>
+            <tbody class="explorer-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="view-grid win-grid"></div>
+      </div>
+
+      <div class="win-statusbar">
+        <span class="status-count">0</span>
+        <span class="clipboard-status"></span>
+      </div>
+    </main>
+  </div>
+</template>
+
+<template id="tpl-calculator-body">
+  <div class="calc-wrap">
+    <div class="calc-display">
+      <div class="calc-expr"></div>
+      <div class="calc-val">0</div>
+    </div>
+    <div class="calc-keys">
+      <button type="button" class="calc-btn op" data-k="pct">%</button>
+      <button type="button" class="calc-btn clr" data-k="ce">CE</button>
+      <button type="button" class="calc-btn clr" data-k="c">C</button>
+      <button type="button" class="calc-btn op" data-k="bs">⌫</button>
+
+      <button type="button" class="calc-btn op" data-k="inv">1/x</button>
+      <button type="button" class="calc-btn op" data-k="sqr">x²</button>
+      <button type="button" class="calc-btn op" data-k="sqrt">√x</button>
+      <button type="button" class="calc-btn op" data-k="/">÷</button>
+
+      <button type="button" class="calc-btn" data-k="7">7</button>
+      <button type="button" class="calc-btn" data-k="8">8</button>
+      <button type="button" class="calc-btn" data-k="9">9</button>
+      <button type="button" class="calc-btn op" data-k="*">×</button>
+
+      <button type="button" class="calc-btn" data-k="4">4</button>
+      <button type="button" class="calc-btn" data-k="5">5</button>
+      <button type="button" class="calc-btn" data-k="6">6</button>
+      <button type="button" class="calc-btn op" data-k="-">−</button>
+
+      <button type="button" class="calc-btn" data-k="1">1</button>
+      <button type="button" class="calc-btn" data-k="2">2</button>
+      <button type="button" class="calc-btn" data-k="3">3</button>
+      <button type="button" class="calc-btn op" data-k="+">+</button>
+
+      <button type="button" class="calc-btn op" data-k="neg">±</button>
+      <button type="button" class="calc-btn" data-k="0">0</button>
+      <button type="button" class="calc-btn" data-k=".">,</button>
+      <button type="button" class="calc-btn eq" data-k="=">=</button>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-settings-body">
+  <div class="admin-pad">
+    <div class="settings-grid">
+      <div class="settings-section">
+        <h4>🌐 <span data-i18n="set_lang_title">Langue de l'interface / Language</span></h4>
+        <div class="theme-cards" style="grid-template-columns:1fr 1fr; margin-bottom:14px">
+          <button type="button" class="theme-card-btn" data-set-lang="fr" onclick="setUILanguage('fr')">
+            <span>🇫🇷 Français</span>
+          </button>
+          <button type="button" class="theme-card-btn" data-set-lang="en" onclick="setUILanguage('en')">
+            <span>🇬🇧 English</span>
+          </button>
+        </div>
+
+        <h4>🎨 <span data-i18n="set_theme_title">Thème d'affichage</span></h4>
+        <div class="theme-cards">
+          <button type="button" class="theme-card-btn" data-set-theme="light" onclick="setExplorerTheme('light')">
+            <div class="theme-swatch" style="background:#ffffff"></div>
+            <span data-i18n="theme_light">☀️ Clair</span>
+          </button>
+          <button type="button" class="theme-card-btn" data-set-theme="mid" onclick="setExplorerTheme('mid')">
+            <div class="theme-swatch" style="background:#2c323d"></div>
+            <span data-i18n="theme_mid">🌗 Gris</span>
+          </button>
+          <button type="button" class="theme-card-btn" data-set-theme="dark" onclick="setExplorerTheme('dark')">
+            <div class="theme-swatch" style="background:#191919"></div>
+            <span data-i18n="theme_dark">🌙 Sombre</span>
+          </button>
+        </div>
+
+        <h4 style="margin-top:14px">🪟 <span data-i18n="set_win_title">Fenêtres</span></h4>
+        <div class="preset-grid">
+          <button type="button" class="preset-btn" onclick="tileOpenWindows()" data-i18n="btn_tile">Mosaïque automatique</button>
+          <button type="button" class="preset-btn" onclick="openExplorerWindow('home', '', null)" data-i18n="btn_new_exp">+ Nouvelle fenêtre Explorateur</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h4>🔑 <span data-i18n="set_pass_title">Changer mon mot de passe Samba</span></h4>
+        <form onsubmit="submitOwnPasswordChange(event, this)" class="act-stack">
+          <div>
+            <small style="color:var(--win-muted)" data-i18n="lbl_old_pass">Mot de passe actuel</small>
+            <input type="password" class="inp-own-old-pass" required autocomplete="current-password">
+          </div>
+          <div>
+            <small style="color:var(--win-muted)" data-i18n="lbl_new_pass">Nouveau mot de passe</small>
+            <input type="password" class="inp-own-new-pass" required minlength="4" autocomplete="new-password">
+          </div>
+          <div>
+            <small style="color:var(--win-muted)" data-i18n="lbl_cnf_pass">Confirmer le nouveau mot de passe</small>
+            <input type="password" class="inp-own-cnf-pass" required minlength="4" autocomplete="new-password">
+          </div>
+          <div class="own-pass-msg" style="font-size:.82rem;display:none"></div>
+          <div style="margin-top:4px">
+            <button type="submit" class="btn-win" data-i18n="btn_upd_pass">Mettre à jour le mot de passe</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="settings-section" style="margin-top:14px">
+      <h4>🔒 <span data-i18n="set_wg_title">Mon VPN WireGuard (Accès distant sécurisé)</span></h4>
+      <div class="settings-wg-box"><small style="color:var(--win-muted)">...</small></div>
+    </div>
+
+    <div class="settings-section" style="margin-top:14px">
+      <h4>📊 <span data-i18n="set_quota_title">Détail de mes quotas &amp; espaces réseau</span></h4>
+      <div class="settings-quota-details"></div>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-notepad-body">
+  <div class="np-wrap">
+    <div class="np-toolbar">
+      <div class="win-cmd-group">
+        <button type="button" class="cmd-btn np-new" title="New (Ctrl+Alt+N)">📄 <span data-i18n="np_new">Nouveau</span></button>
+        <button type="button" class="cmd-btn np-open" title="Open from Server">📂 <span data-i18n="np_open">Ouvrir</span></button>
+        <button type="button" class="cmd-btn primary np-save" title="Save (Ctrl+S)">💾 <span data-i18n="np_save">Enregistrer</span></button>
+        <button type="button" class="cmd-btn np-saveas" title="Save As">📁 <span data-i18n="np_saveas">Sous...</span></button>
+        <div class="cmd-sep"></div>
+        <button type="button" class="cmd-btn np-undo" title="Undo">↩️</button>
+        <button type="button" class="cmd-btn np-redo" title="Redo">↪️</button>
+        <div class="cmd-sep"></div>
+        <button type="button" class="cmd-btn np-find-toggle" title="Find & Replace (Ctrl+F)">🔍 <span data-i18n="np_find">Rechercher</span></button>
+        <button type="button" class="cmd-btn np-goto" title="Go to line (Ctrl+G)">⤵️ <span data-i18n="np_goto">Ligne</span></button>
+      </div>
+      <div class="win-cmd-group">
+        <button type="button" class="cmd-btn np-print" title="Print">🖨️</button>
+        <button type="button" class="cmd-btn np-dl-local" title="Download">⬇️</button>
+      </div>
+    </div>
+    <div class="np-subbar">
+      <button type="button" class="preset-btn np-nums-toggle active-toggle" title="Line numbers">#</button>
+      <button type="button" class="preset-btn np-wrap-toggle active-toggle" title="Word Wrap">↩ Wrap</button>
+      <select class="np-font-sel" style="width:auto;padding:2px 6px;font-size:.78rem">
+        <option value="mono">Monospace</option>
+        <option value="sans">Sans-serif</option>
+        <option value="serif">Serif</option>
+      </select>
+      <button type="button" class="preset-btn np-font-dec">A-</button>
+      <button type="button" class="preset-btn np-font-inc">A+</button>
+      <div class="cmd-sep"></div>
+      <button type="button" class="preset-btn np-date" title="F5">🕒 Date</button>
+      <button type="button" class="preset-btn np-upper" title="UPPERCASE">AA</button>
+      <button type="button" class="preset-btn np-lower" title="lowercase">aa</button>
+      <button type="button" class="preset-btn np-sort" title="Sort lines">↕ A-Z</button>
+      <button type="button" class="preset-btn np-trim" title="Trim spaces">✂ Trim</button>
+      <button type="button" class="preset-btn np-dup" title="Duplicate line (Ctrl+D)">⧉ Dup</button>
+    </div>
+    <div class="np-findbar">
+      <input type="text" class="np-find-inp" data-i18n-ph="np_find_ph" placeholder="Rechercher...">
+      <input type="text" class="np-repl-inp" data-i18n-ph="np_repl_ph" placeholder="Remplacer par...">
+      <label style="font-size:.78rem;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" class="np-find-case"> Aa</label>
+      <label style="font-size:.78rem;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" class="np-find-regex"> .*</label>
+      <span class="np-match-cnt"></span>
+      <button type="button" class="btn-win sec np-find-prev" title="Previous">◀</button>
+      <button type="button" class="btn-win sec np-find-next" title="Next">▶</button>
+      <button type="button" class="btn-win sec np-repl-one" data-i18n="np_replace">Remplacer</button>
+      <button type="button" class="btn-win sec np-repl-all" data-i18n="np_replace_all">Tout</button>
+      <button type="button" class="cmd-btn np-find-close">✕</button>
+    </div>
+    <div class="np-body-split">
+      <div class="np-gutter">1</div>
+      <textarea class="np-editor" spellcheck="false"></textarea>
+    </div>
+    <div class="np-statusbar">
+      <span class="np-path-lbl">Sans titre</span>
+      <span class="np-stats-lbl">Ln 1, Col 1 | 0 mots | 0 car. | UTF-8</span>
+    </div>
+  </div>
+</template>
+
+<?php if ($is_admin): ?>
+<template id="tpl-admin-hub">
+  <div class="admin-tabs-bar">
+    <button type="button" class="admin-tab-btn" data-atab="users">👤 <span data-i18n="tab_users">Users</span></button>
+    <button type="button" class="admin-tab-btn" data-atab="groups">👥 <span data-i18n="tab_groups">Groups</span></button>
+    <button type="button" class="admin-tab-btn" data-atab="backups">💾 <span data-i18n="tab_backups">Backups</span></button>
+<button type="button" class="admin-tab-btn" data-atab="disk">💿 <span data-i18n="tab_disk">Disk</span></button>
+    <button type="button" class="admin-tab-btn" data-atab="vpn">🔒 <span data-i18n="tab_vpn">VPN</span></button>
+    <button type="button" class="admin-tab-btn" data-atab="monitoring">📊 <span data-i18n="tab_monitoring">Monitoring</span></button>
+    <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+      <span class="tag admin-ver-badge" style="margin:0">v<?= htmlspecialchars($app_version) ?></span>
+      <button type="button" class="cmd-btn admin-chk-upd-btn" title="Vérifier les mises à jour">☁️ MAJ</button>
+      <button type="button" class="cmd-btn admin-refresh-btn" title="Refresh">🔄</button>
+    </div>
+  </div>
+  <div class="admin-update-bar" style="display:none;padding:8px 14px;background:rgba(22,163,74,0.18);border-bottom:1px solid var(--ok);align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;font-size:.84rem">
+    <span class="admin-update-msg"></span>
+    <button type="button" class="btn-win admin-do-upd-btn">⬆️ Installer la mise à jour</button>
+  </div>
+  <div class="admin-busy-bar">⏳ <span data-i18n="adm_busy">Traitement en cours...</span></div>
+  <div class="admin-pad admin-tab-content"></div>
+</template>
+<?php endif; ?>
+
+<div id="win-ctx-menu" class="ctx-menu">
+  <button type="button" id="ctx-open" class="ctx-item" onclick="triggerOpenSelected()">📂 <span data-i18n="ctx_open">Ouvrir / Télécharger</span></button>
+  <button type="button" id="ctx-notepad" class="ctx-item" onclick="triggerOpenNotepadSelected()" style="display:none">📝 <span data-i18n="ctx_notepad">Ouvrir dans le Bloc-notes</span></button>
+  <button type="button" id="ctx-newtab" class="ctx-item" onclick="triggerOpenNewTabSelected()">🗂️ <span data-i18n="ctx_newtab">Ouvrir dans un nouvel onglet</span></button>
+  <button type="button" id="ctx-newwin" class="ctx-item" onclick="triggerOpenNewWindowSelected()">🪟 <span data-i18n="ctx_newwin">Ouvrir dans une nouvelle fenêtre</span></button>
+  <button type="button" id="ctx-desktop-sc" class="ctx-item" onclick="triggerCreateDesktopShortcutSelected()">🔗 <span data-i18n="ctx_shortcut">Envoyer sur le Bureau (raccourci)</span></button>
+  <button type="button" id="ctx-pin" class="ctx-item" onclick="triggerPinSelected()">📌 Quick Access</button>
+  <div class="ctx-sep"></div>
+  <button type="button" class="ctx-item" onclick="triggerClipboard('cut')">✂️ <span data-i18n="cmd_cut">Couper</span></button>
+  <button type="button" class="ctx-item" onclick="triggerClipboard('copy')">📋 <span data-i18n="cmd_copy">Copier</span></button>
+  <button type="button" id="ctx-paste" class="ctx-item" onclick="triggerPaste()" style="display:none">📥 <span data-i18n="cmd_paste">Coller</span></button>
+  <div class="ctx-sep"></div>
+  <button type="button" id="ctx-rename" class="ctx-item" onclick="triggerRenameSelected()">✏️ <span data-i18n="cmd_rename">Renommer</span></button>
+  <button type="button" class="ctx-item danger" onclick="triggerDeleteSelected()">🗑️ <span data-i18n="cmd_del">Supprimer</span></button>
+</div>
+
+<div id="win-bg-ctx-menu" class="ctx-menu">
+  <button type="button" class="ctx-item" onclick="openModal('modal-mkdir')">➕ <span data-i18n="cmd_new_folder">Nouveau dossier</span></button>
+  <button type="button" id="bg-ctx-paste" class="ctx-item" onclick="triggerPaste()">📥 <span data-i18n="cmd_paste">Coller</span></button>
+  <div class="ctx-sep"></div>
+  <button type="button" class="ctx-item" onclick="selectAllItems()">☑️ <span data-i18n="cmd_all">Tout</span></button>
+  <button type="button" class="ctx-item" onclick="reloadActiveExplorer()">🔄 <span data-i18n="ctx_refresh">Actualiser</span></button>
+</div>
+
+<div id="modal-mkdir" class="win-modal-bg" onclick="if(event.target===this) closeModal('modal-mkdir')">
+  <div class="win-modal">
+    <h3 data-i18n="cmd_new_folder">Nouveau dossier</h3>
+    <form onsubmit="submitMkdir(event)">
+      <input id="inp-mkdir-name" type="text" required style="margin-bottom:14px">
+      <div class="act-row" style="justify-content:flex-end">
+        <button type="button" class="btn-win sec" onclick="closeModal('modal-mkdir')" data-i18n="btn_cancel">Annuler</button>
+        <button type="submit" class="btn-win" data-i18n="btn_create_plain">Créer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="modal-rename" class="win-modal-bg" onclick="if(event.target===this) closeModal('modal-rename')">
+  <div class="win-modal">
+    <h3 data-i18n="cmd_rename">Renommer</h3>
+    <form onsubmit="submitRename(event)">
+      <input id="rename-item-rel" type="hidden" value="">
+      <input id="inp-rename-name" type="text" required style="margin-bottom:14px">
+      <div class="act-row" style="justify-content:flex-end">
+        <button type="button" class="btn-win sec" onclick="closeModal('modal-rename')" data-i18n="btn_cancel">Annuler</button>
+        <button type="submit" class="btn-win" data-i18n="cmd_rename">Renommer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="modal-saveas" class="win-modal-bg" onclick="if(event.target===this) closeModal('modal-saveas')">
+  <div class="win-modal">
+    <h3 data-i18n="np_saveas">Enregistrer sous</h3>
+    <form onsubmit="submitNotepadSaveAs(event)" class="act-stack">
+      <input id="saveas-win-id" type="hidden" value="">
+      <div>
+        <small style="color:var(--win-muted)" data-i18n="side_shares">Partages réseau</small>
+        <select id="saveas-share"></select>
+      </div>
+      <div>
+        <small style="color:var(--win-muted)" data-i18n="np_rel_path">Chemin / nom du fichier (ex: notes.txt ou dossier/note.txt)</small>
+        <input id="saveas-path" type="text" required placeholder="notes.txt">
+      </div>
+      <div class="act-row" style="justify-content:flex-end;margin-top:8px">
+        <button type="button" class="btn-win sec" onclick="closeModal('modal-saveas')" data-i18n="btn_cancel">Annuler</button>
+        <button type="submit" class="btn-win" data-i18n="btn_save">Enregistrer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="modal-np-open" class="win-modal-bg" onclick="if(event.target===this) closeModal('modal-np-open')">
+  <div class="win-modal" style="max-width:520px">
+    <h3 data-i18n="np_open_title">Ouvrir un fichier serveur</h3>
+    <input id="np-open-win-id" type="hidden" value="">
+    <div class="act-row" style="margin-bottom:6px">
+      <select id="np-open-share" style="width:auto;flex:1" onchange="loadNpOpenBrowser(this.value, '')"></select>
+      <button type="button" class="btn-win sec" id="np-open-up-btn">⬆️</button>
+    </div>
+    <small id="np-open-curpath" style="color:var(--win-muted)">/</small>
+    <div id="np-open-list" class="np-open-list"></div>
+    <div class="act-row" style="justify-content:flex-end">
+      <button type="button" class="btn-win sec" onclick="closeModal('modal-np-open')" data-i18n="btn_cancel">Annuler</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-wg-qr" class="win-modal-bg" onclick="if(event.target===this) closeModal('modal-wg-qr')">
+  <div class="win-modal" style="max-width:460px;text-align:center">
+    <h3 id="wg-qr-title">WireGuard VPN</h3>
+    <div id="wg-qr-svg" class="wg-qr-box"></div>
+    <pre id="wg-qr-conf" class="wg-conf-pre"></pre>
+    <div class="act-row" style="justify-content:center;margin-top:10px">
+      <button type="button" class="btn-win sec" onclick="copyWgModalConf()" data-i18n="cmd_copy">Copier</button>
+      <a id="wg-qr-dl" class="btn-win" href="?download_wg=1">⬇️ .conf</a>
+      <button type="button" class="btn-win sec" onclick="closeModal('modal-wg-qr')" data-i18n="btn_close">Fermer</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const CSRF_TOKEN = <?= json_encode($_SESSION['csrf']) ?>;
+const CUR_USER = <?= json_encode($cur_user) ?>;
+const HOSTNAME = <?= json_encode($hostname) ?>;
+const DEFAULT_LANG = <?= json_encode(DEFAULT_UI_LANG) ?>;
+const IS_ADMIN = <?= json_encode($is_admin) ?>;
+const INITIAL_FDATA = <?= json_encode($fdata) ?>;
+let adminStatusData = <?= json_encode($data) ?>;
+const QUOTA_PRESETS = [[0,'∞'],[5,'5 GB'],[10,'10 GB'],[25,'25 GB'],[50,'50 GB'],[100,'100 GB'],[250,'250 GB'],[500,'500 GB']];
+const WEEK_DAYS = [['Mon','Lun / Mon'],['Tue','Mar / Tue'],['Wed','Mer / Wed'],['Thu','Jeu / Thu'],['Fri','Ven / Fri'],['Sat','Sam / Sat'],['Sun','Dim / Sun']];
+const TEXT_EXTS = new Set(['txt','md','log','csv','json','conf','ini','cfg','sh','py','php','html','htm','css','js','xml','yml','yaml','sql']);
+const QA_STORAGE_KEY = 'win11_quick_access_' + CUR_USER;
+const CB_STORAGE_KEY = 'win11_clipboard_' + CUR_USER;
+const DESK_SC_KEY = 'win11_desktop_shortcuts_' + CUR_USER;
+
+const I18N = {
+  fr: {
+    desk_explorer: 'Explorateur',
+    desk_calc: 'Calculatrice',
+    desk_settings: 'Paramètres',
+    desk_users: 'Utilisateurs & Groupes',
+    desk_backups: 'Sauvegardes',
+    desk_sched: 'Planification & Disque',
+    desk_drop_hint: '🔗 Relâcher sur le Bureau pour créer un raccourci',
+    logout: 'Déconnexion',
+    start: 'Démarrer',
+    tb_win: 'Fenêtre',
+    quit: 'Quitter',
+    sm_new_exp: 'Nouvelle fenêtre Explorateur',
+    sm_public: 'Partage Public',
+    sm_settings: 'Paramètres, Langue & Quotas',
+    cmd_new_folder: 'Nouveau dossier',
+    cmd_up_files: 'Importer fichiers',
+    cmd_up_folder: 'Importer dossier',
+    cmd_cut: 'Couper',
+    cmd_copy: 'Copier',
+    cmd_paste: 'Coller',
+    cmd_rename: 'Renommer',
+    cmd_dl: 'Télécharger',
+    cmd_del: 'Supprimer',
+    cmd_all: 'Tout',
+    cmd_details: 'Détails',
+    cmd_icons: 'Icônes',
+    filter_ph: '🔍 Filtrer dans ce dossier...',
+    side_shares: 'Partages réseau',
+    side_qa: 'Accès rapide',
+    side_quota: 'Mon espace personnel',
+    drop_title: 'Déposez vos fichiers ou dossiers ici',
+    col_name: 'Nom',
+    col_owner: 'Propriétaire',
+    col_mtime: 'Modifié le',
+    col_type: 'Type',
+    col_size: 'Taille',
+    set_lang_title: "Langue de l'interface",
+    set_theme_title: "Thème d'affichage",
+    theme_light: '☀️ Clair',
+    theme_mid: '🌗 Gris',
+    theme_dark: '🌙 Sombre',
+    set_win_title: 'Fenêtres',
+    btn_tile: 'Mosaïque automatique',
+    btn_new_exp: '+ Nouvelle fenêtre Explorateur',
+    set_pass_title: 'Changer mon mot de passe Samba',
+    lbl_old_pass: 'Mot de passe actuel',
+    lbl_new_pass: 'Nouveau mot de passe',
+    lbl_cnf_pass: 'Confirmer le nouveau mot de passe',
+    btn_upd_pass: 'Mettre à jour le mot de passe',
+    set_quota_title: 'Détail de mes quotas & espaces réseau',
+    kpi_users: 'Utilisateurs Samba',
+    kpi_groups: 'Groupes & Partages',
+    kpi_backups: 'Sauvegardes',
+    kpi_disk: 'Espace occupé Données',
+    adm_users_h: 'Utilisateurs Samba',
+    adm_groups_h: 'Groupes & Partages Dédiés',
+    adm_bkp_h: 'Sauvegardes (Comptes, Groupes & Données)',
+    adm_sch_h: 'Planification Automatique',
+    adm_ret_h: 'Rotation des Sauvegardes',
+    adm_dsk_h: 'Disque de Sauvegarde',
+    adm_adm_h: 'Administrateurs Web',
+    adm_log_h: "Journal d'audit MariaDB",
+    btn_add: '+ Ajouter',
+    btn_create: '+ Créer',
+    btn_create_plain: 'Créer',
+    btn_apply: 'Appliquer',
+    btn_save: 'Enregistrer',
+    btn_confirm: 'Confirmer',
+    btn_cancel: 'Annuler',
+    btn_bkp_now: '+ Créer une sauvegarde manuelle',
+    btn_rest_all: 'Tout restaurer',
+    btn_user: 'Utilisateur',
+    btn_share: 'Partage',
+    th_account: 'Compte',
+    th_qg: 'Quota & Groupes',
+    th_mgmt: 'Gestion',
+    th_group: 'Groupe / Partage',
+    th_members: 'Membres',
+    th_bkp: 'Sauvegarde',
+    th_inc: 'Inclus',
+    th_rest: 'Restauration',
+    th_target: 'Cible',
+    th_details: 'Détails',
+    bkp_auto: 'Planifiée',
+    bkp_man: 'Manuelle',
+    lbl_ret: 'Max planifiées :',
+    ctx_open: 'Ouvrir / Télécharger',
+    ctx_newtab: 'Ouvrir dans un nouvel onglet',
+    ctx_newwin: 'Ouvrir dans une nouvelle fenêtre',
+    ctx_shortcut: 'Envoyer sur le Bureau (raccourci)',
+    ctx_refresh: 'Actualiser',
+    dir_type: 'Dossier de fichiers',
+    file_type: 'Fichier',
+    empty_dir: 'Ce dossier est vide. Glissez-déposez des fichiers ou dossiers ici.',
+    parent_dir: '.. (Dossier parent)',
+    unlimited: 'Illimité',
+    items_cnt: 'élément(s)',
+    selected_one: 'sélectionné',
+    selected_many: 'sélectionnés',
+    hint_bar: 'Glissez vers une autre fenêtre pour déplacer ou vers le Bureau pour un raccourci',
+    confirm_del_one: 'Supprimer « {name} » ?',
+    confirm_del_many: 'Supprimer définitivement ces {count} éléments ?',
+    pass_ok: '✅ Votre mot de passe Samba a été modifié avec succès.',
+    desk_notepad: 'Bloc-notes',
+    desk_admin: 'Administration',
+    tab_users: 'Utilisateurs',
+    tab_groups: 'Groupes',
+    tab_backups: 'Sauvegardes',
+    tab_schedule: 'Planification',
+    tab_disk: 'Disques',
+    adm_busy: 'Traitement en cours...',
+    ctx_notepad: 'Ouvrir dans le Bloc-notes',
+    np_new: 'Nouveau',
+    np_save: 'Enregistrer',
+    np_saveas: 'Enregistrer sous',
+    np_find: 'Rechercher',
+    np_find_ph: 'Rechercher...',
+    np_repl_ph: 'Remplacer par...',
+    np_next: 'Suivant',
+    np_replace: 'Remplacer',
+    np_replace_all: 'Tout remplacer',
+    np_rel_path: 'Chemin / nom du fichier (ex: notes.txt)',
+    np_untitled: 'Sans titre',
+    np_saved_ok: '✅ Fichier enregistré.',
+    disk_mounts_h: 'Disques & Partitions montées',
+    disk_move_chk: 'Déplacer les sauvegardes existantes vers le nouveau chemin (préserve les hardlinks)',
+    disk_use_btn: 'Utiliser',
+    disk_cur_path: 'Chemin de sauvegarde actuel',
+    disk_data_h: 'Disque de données (/data)',
+    disk_save_only: 'Enregistrer le chemin',
+    disk_move_btn: 'Déplacer & Enregistrer',
+    tab_vpn: 'VPN',
+    np_open: 'Ouvrir',
+    np_open_title: 'Ouvrir un fichier serveur',
+    np_goto: 'Ligne',
+    np_unsaved: 'Des modifications non enregistrées seront perdues. Continuer ?',
+    set_wg_title: 'Mon VPN WireGuard (Accès distant sécurisé)',
+    btn_close: 'Fermer',
+    disk_data_cur: 'Chemin des données actuel',
+    disk_data_move_chk: 'Déplacer les données existantes (global, users, groups) vers le nouveau chemin',
+    disk_use_data: '→ Données',
+    disk_use_bkp: '→ Sauvegardes',
+    wg_srv_h: 'Configuration Serveur WireGuard',
+    wg_peers_h: 'Clients VPN (configurés automatiquement par utilisateur)',
+    wg_split: 'Tunnel partagé (Serveur uniquement)',
+    wg_full: 'Tunnel complet (Tout le trafic Internet)',
+    wg_regen: 'Régénérer clés',
+    wg_active: 'Actif',
+    wg_disabled: 'Désactivé',
+    tab_monitoring: 'Monitoring',
+    mon_smb_h: 'Sessions SMB actives (smbstatus)',
+    mon_shares_h: 'Partages montés actuellement',
+    mon_no_sess: 'Aucune session SMB active.'
+  },
+  en: {
+    desk_explorer: 'File Explorer',
+    desk_calc: 'Calculator',
+    desk_settings: 'Settings',
+    desk_users: 'Users & Groups',
+    desk_backups: 'Backups',
+    desk_sched: 'Schedule & Disk',
+    desk_drop_hint: '🔗 Drop onto Desktop to create a shortcut',
+    logout: 'Sign out',
+    start: 'Start',
+    tb_win: 'Window',
+    quit: 'Exit',
+    sm_new_exp: 'New File Explorer Window',
+    sm_public: 'Public Share',
+    sm_settings: 'Settings, Language & Quotas',
+    cmd_new_folder: 'New folder',
+    cmd_up_files: 'Upload files',
+    cmd_up_folder: 'Upload folder',
+    cmd_cut: 'Cut',
+    cmd_copy: 'Copy',
+    cmd_paste: 'Paste',
+    cmd_rename: 'Rename',
+    cmd_dl: 'Download',
+    cmd_del: 'Delete',
+    cmd_all: 'Select all',
+    cmd_details: 'Details',
+    cmd_icons: 'Icons',
+    filter_ph: '🔍 Filter in this folder...',
+    side_shares: 'Network shares',
+    side_qa: 'Quick access',
+    side_quota: 'My personal storage',
+    drop_title: 'Drop your files or folders here',
+    col_name: 'Name',
+    col_owner: 'Owner',
+    col_mtime: 'Date modified',
+    col_type: 'Type',
+    col_size: 'Size',
+    set_lang_title: 'Interface Language',
+    set_theme_title: 'Display Theme',
+    theme_light: '☀️ Light',
+    theme_mid: '🌗 Gray',
+    theme_dark: '🌙 Dark',
+    set_win_title: 'Windows Layout',
+    btn_tile: 'Auto Tile Windows',
+    btn_new_exp: '+ New File Explorer Window',
+    set_pass_title: 'Change my Samba password',
+    lbl_old_pass: 'Current password',
+    lbl_new_pass: 'New password',
+    lbl_cnf_pass: 'Confirm new password',
+    btn_upd_pass: 'Update password',
+    set_quota_title: 'My Quotas & Network Shares Details',
+    kpi_users: 'Samba Users',
+    kpi_groups: 'Groups & Shares',
+    kpi_backups: 'Backups',
+    kpi_disk: 'Used Data space',
+    adm_users_h: 'Samba Users',
+    adm_groups_h: 'Groups & Dedicated Shares',
+    adm_bkp_h: 'Backups (Accounts, Groups & Data)',
+    adm_sch_h: 'Automatic Schedule',
+    adm_ret_h: 'Backup Retention',
+    adm_dsk_h: 'Backup Disk',
+    adm_adm_h: 'Web Administrators',
+    adm_log_h: 'MariaDB Audit Log',
+    btn_add: '+ Add',
+    btn_create: '+ Create',
+    btn_create_plain: 'Create',
+    btn_apply: 'Apply',
+    btn_save: 'Save',
+    btn_confirm: 'Confirm',
+    btn_cancel: 'Cancel',
+    btn_bkp_now: '+ Create manual backup',
+    btn_rest_all: 'Restore all',
+    btn_user: 'User',
+    btn_share: 'Share',
+    th_account: 'Account',
+    th_qg: 'Quota & Groups',
+    th_mgmt: 'Management',
+    th_group: 'Group / Share',
+    th_members: 'Members',
+    th_bkp: 'Backup',
+    th_inc: 'Included',
+    th_rest: 'Restore',
+    th_target: 'Target',
+    th_details: 'Details',
+    bkp_auto: 'Scheduled',
+    bkp_man: 'Manual',
+    lbl_ret: 'Max scheduled:',
+    ctx_open: 'Open / Download',
+    ctx_newtab: 'Open in new tab',
+    ctx_newwin: 'Open in new window',
+    ctx_shortcut: 'Send to Desktop (shortcut)',
+    ctx_refresh: 'Refresh',
+    dir_type: 'File folder',
+    file_type: 'File',
+    empty_dir: 'This folder is empty. Drag and drop files or folders here.',
+    parent_dir: '.. (Parent folder)',
+    unlimited: 'Unlimited',
+    items_cnt: 'item(s)',
+    selected_one: 'selected',
+    selected_many: 'selected',
+    hint_bar: 'Drag to another window to move or onto the Desktop to create a shortcut',
+    confirm_del_one: 'Delete "{name}"?',
+    confirm_del_many: 'Permanently delete these {count} items?',
+    pass_ok: '✅ Your Samba password has been updated.',
+    desk_notepad: 'Notepad',
+    desk_admin: 'Administration',
+    tab_users: 'Users',
+    tab_groups: 'Groups',
+    tab_backups: 'Backups',
+    tab_schedule: 'Schedule',
+    tab_disk: 'Disk',
+    adm_busy: 'Processing...',
+    ctx_notepad: 'Open in Notepad',
+    np_new: 'New',
+    np_save: 'Save',
+    np_saveas: 'Save as',
+    np_find: 'Find',
+    np_find_ph: 'Find...',
+    np_repl_ph: 'Replace with...',
+    np_next: 'Next',
+    np_replace: 'Replace',
+    np_replace_all: 'Replace all',
+    np_rel_path: 'Path / file name (e.g. notes.txt)',
+    np_untitled: 'Untitled',
+    np_saved_ok: '✅ File saved.',
+    disk_mounts_h: 'Mounted Disks & Partitions',
+    disk_move_chk: 'Move existing backups to the new path (preserves hardlinks)',
+    disk_use_btn: 'Use',
+    disk_cur_path: 'Current backup path',
+    disk_data_h: 'Data Disk (/data)',
+    disk_save_only: 'Save path',
+    disk_move_btn: 'Move & Save',
+    tab_vpn: 'VPN',
+    np_open: 'Open',
+    np_open_title: 'Open server file',
+    np_goto: 'Line',
+    np_unsaved: 'Unsaved changes will be lost. Continue?',
+    set_wg_title: 'My WireGuard VPN (Secure Remote Access)',
+    btn_close: 'Close',
+    disk_data_cur: 'Current data path',
+    disk_data_move_chk: 'Move existing data (global, users, groups) to the new path',
+    disk_use_data: '→ Data',
+    disk_use_bkp: '→ Backups',
+    wg_srv_h: 'WireGuard Server Configuration',
+    wg_peers_h: 'VPN Clients (auto-configured per user)',
+    wg_split: 'Split tunnel (Server only)',
+    wg_full: 'Full tunnel (All Internet traffic)',
+    wg_regen: 'Regenerate keys',
+    wg_active: 'Active',
+    wg_disabled: 'Disabled',
+    tab_monitoring: 'Monitoring',
+    mon_smb_h: 'Active SMB Sessions (smbstatus)',
+    mon_shares_h: 'Currently Mounted Shares',
+    mon_no_sess: 'No active SMB sessions.'
+  }
+};
+
+let currentLang = localStorage.getItem('win_ui_lang') || DEFAULT_LANG || 'en';
+if (!I18N[currentLang]) currentLang = 'en';
+
+function t(key) {
+  return (I18N[currentLang] && I18N[currentLang][key]) || I18N.fr[key] || key;
+}
+
+function applyTranslations(rootEl = document) {
+  rootEl.querySelectorAll('[data-i18n]').forEach(el => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  rootEl.querySelectorAll('[data-i18n-ph]').forEach(el => {
+    el.placeholder = t(el.dataset.i18nPh);
+  });
+  const trayBtn = document.getElementById('tray-lang-toggle');
+  if (trayBtn) trayBtn.textContent = currentLang.toUpperCase();
+  document.querySelectorAll('[data-set-lang]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.setLang === currentLang);
+  });
+}
+
+function setUILanguage(lang) {
+  if (!I18N[lang]) return;
+  currentLang = lang;
+  localStorage.setItem('win_ui_lang', lang);
+  applyTranslations(document);
+  windowsRegistry.forEach(m => {
+    if (m.type === 'explorer') renderExplorerWindow(m, m.explorerState.data);
+    if (m.type === 'settings') renderDetailedQuotas(m.bodyEl.querySelector('.settings-quota-details'));
+    if (m.type === 'admin') renderAdminHub(m);
+  });
+}
+
+function toggleLanguage() {
+  setUILanguage(currentLang === 'fr' ? 'en' : 'fr');
+}
+
+let topZIndex = 200;
+let windowCounter = 0;
+let focusedWindowId = null;
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function updateClock() {
+  const d = new Date();
+  const locale = currentLang === 'en' ? 'en-GB' : 'fr-FR';
+  const tStr = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  const dStr = d.toLocaleDateString(locale);
+  document.getElementById('taskbar-clock').innerHTML = `${tStr}<br>${dStr}`;
+}
+updateClock();
+setInterval(updateClock, 15000);
+
+applyTranslations(document);
+renderDesktopShortcuts();
+openExplorerWindow(<?= json_encode($init_share) ?>, <?= json_encode($init_path) ?>, null, true);
+
+const initFlash = document.getElementById('desktop-flash');
+if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
+</script>
+<script src="/js/desktop-core.js?v=3.3.6"></script>
+<script src="/notepad-pro.js?v=3.3.6"></script>
+<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.6"></script><?php endif; ?>
+</body>
+</html>
