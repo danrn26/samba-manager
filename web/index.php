@@ -122,6 +122,7 @@ function setLoginLang(l) {
 }
 setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'en');
 </script>
+<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.3"></script><?php endif; ?>
 </body>
 </html>
 <?php
@@ -1594,7 +1595,6 @@ const CUR_USER = <?= json_encode($cur_user) ?>;
 const HOSTNAME = <?= json_encode($hostname) ?>;
 const DEFAULT_LANG = <?= json_encode(DEFAULT_UI_LANG) ?>;
 const IS_ADMIN = <?= json_encode($is_admin) ?>;
-<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.3"></script><?php endif; ?>
 const INITIAL_FDATA = <?= json_encode($fdata) ?>;
 let adminStatusData = <?= json_encode($data) ?>;
 const QUOTA_PRESETS = [[0,'∞'],[5,'5 GB'],[10,'10 GB'],[25,'25 GB'],[50,'50 GB'],[100,'100 GB'],[250,'250 GB'],[500,'500 GB']];
