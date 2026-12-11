@@ -107,7 +107,24 @@ DEFAULT_ADMIN_USER = "dan"
 DEFAULT_UI_LANG = "fr"
 DEFAULT_WG_PORT = "51820"
 DEFAULT_WG_SUBNET = "10.66.66"
-DEFAULT_WG_ENDPOINT = "192.168.10.44:51820"
+def detect_server_ip():
+    res = run(["ip", "route", "get", "1.1.1.1"])
+    if res.returncode == 0:
+        parts = res.stdout.split()
+        if "src" in parts:
+            idx = parts.index("src")
+            if idx + 1 < len(parts):
+                ip = parts[idx + 1].strip()
+                if ip:
+                    return ip.split(":", 1)[0]
+    res_h = run(["hostname", "-I"])
+    if res_h.returncode == 0:
+        for tok in res_h.stdout.split():
+            if ":" not in tok and not tok.startswith("127.") and not tok.startswith("10.66.66."):
+                return tok.strip()
+    return "127.0.0.1"
+
+DEFAULT_WG_ENDPOINT = detect_server_ip()
 GROUP_PREFIX = "smbgrp_"
 WG_DIR = "/etc/wireguard"
 WG_CONF = f"{WG_DIR}/wg0.conf"
