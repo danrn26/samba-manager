@@ -224,39 +224,48 @@ WG_HOST="$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null || curl -
 WG_HOST="${WG_HOST:-127.0.0.1}"
 WG_ENDPOINT="${WG_HOST}:${WG_PORT}"
 
-python3 - << 'PY_REPL'
-import pathlib, subprocess
+ADMIN_USER="${ADMIN_USER}" UI_LANG="${UI_LANG}" WG_PORT="${WG_PORT}" WG_SUBNET="${WG_SUBNET}" WG_ENDPOINT="${WG_ENDPOINT}" python3 - << 'PY_REPL'
+import os, pathlib, subprocess
+
+data_dir = "/data"
+backup_dir = "/mnt/backup-data"
+admin_user = os.environ.get("ADMIN_USER", "admin")
+default_lang = os.environ.get("UI_LANG", "fr")
+wg_port = os.environ.get("WG_PORT", "51820")
+wg_subnet = os.environ.get("WG_SUBNET", "10.66.66")
+wg_endpoint = os.environ.get("WG_ENDPOINT", f"127.0.0.1:{wg_port}")
 
 replacements = {
-    "__DATA_DIR_PLACEHOLDER__": "/data",
-    "__BACKUP_DIR_PLACEHOLDER__": "/mnt/backup-data",
-    "__ADMIN_USER_PLACEHOLDER__": "${ADMIN_USER}",
-    "__DEFAULT_LANG_PLACEHOLDER__": "${UI_LANG}",
-    "__WG_PORT_PLACEHOLDER__": "${WG_PORT}",
-    "__WG_SUBNET_PLACEHOLDER__": "${WG_SUBNET}",
-    "__WG_ENDPOINT_PLACEHOLDER__": "${WG_ENDPOINT}",
+    "__DATA_DIR_PLACEHOLDER__": data_dir,
+    "__BACKUP_DIR_PLACEHOLDER__": backup_dir,
+    "__ADMIN_USER_PLACEHOLDER__": admin_user,
+    "__DEFAULT_LANG_PLACEHOLDER__": default_lang,
+    "__WG_PORT_PLACEHOLDER__": wg_port,
+    "__WG_SUBNET_PLACEHOLDER__": wg_subnet,
+    "__WG_ENDPOINT_PLACEHOLDER__": wg_endpoint,
 }
 
-db_py = pathlib.Path("/opt/samba-manager/bin/samba-manager-db.py")
-if db_py.exists():
-    txt = db_py.read_text(encoding="utf-8")
-    for k, v in replacements.items():
-        txt = txt.replace(k, v)
-    db_py.write_text(txt, encoding="utf-8")
+for root in [pathlib.Path("/opt/samba-manager"), pathlib.Path("/etc/wireguard")]:
+    if root.exists():
+        for fp in root.rglob("*"):
+            if fp.is_file() and "__pycache__" not in fp.parts:
+                try:
+                    content = fp.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    continue
+                updated = content
+                for k, v in replacements.items():
+                    updated = updated.replace(k, v)
+                if updated != content:
+                    fp.write_text(updated, encoding="utf-8")
 
-wg_conf = pathlib.Path("/etc/wireguard/wg0.conf")
-if wg_conf.exists():
-    wtxt = wg_conf.read_text(encoding="utf-8")
-    wtxt = wtxt.replace("__WG_SUBNET_PLACEHOLDER__", "${WG_SUBNET}")
-    wg_conf.write_text(wtxt, encoding="utf-8")
-
-sql = """
-UPDATE settings SET v = REPLACE(v, '__WG_SUBNET_PLACEHOLDER__', '""" + '${WG_SUBNET}' + """') WHERE v LIKE '%__WG_SUBNET_PLACEHOLDER__%';
-UPDATE settings SET v = REPLACE(v, '__DEFAULT_LANG_PLACEHOLDER__', '""" + '${UI_LANG}' + """') WHERE v LIKE '%__DEFAULT_LANG_PLACEHOLDER__%';
-UPDATE settings SET v = REPLACE(v, '__DATA_DIR_PLACEHOLDER__', '/data') WHERE v LIKE '%__DATA_DIR_PLACEHOLDER__%';
-UPDATE settings SET v = REPLACE(v, '__BACKUP_DIR_PLACEHOLDER__', '/mnt/backup-data') WHERE v LIKE '%__BACKUP_DIR_PLACEHOLDER__%';
-UPDATE settings SET v = '""" + '${WG_ENDPOINT}' + """' WHERE k = 'wg_endpoint';
-UPDATE wg_peers SET ip_address = REPLACE(ip_address, '__WG_SUBNET_PLACEHOLDER__', '""" + '${WG_SUBNET}' + """') WHERE ip_address LIKE '%__WG_SUBNET_PLACEHOLDER__%';
+sql = f"""
+UPDATE settings SET v = REPLACE(v, '__WG_SUBNET_PLACEHOLDER__', '{wg_subnet}') WHERE v LIKE '%__WG_SUBNET_PLACEHOLDER__%';
+UPDATE settings SET v = REPLACE(v, '__DEFAULT_LANG_PLACEHOLDER__', '{default_lang}') WHERE v LIKE '%__DEFAULT_LANG_PLACEHOLDER__%';
+UPDATE settings SET v = REPLACE(v, '__DATA_DIR_PLACEHOLDER__', '{data_dir}') WHERE v LIKE '%__DATA_DIR_PLACEHOLDER__%';
+UPDATE settings SET v = REPLACE(v, '__BACKUP_DIR_PLACEHOLDER__', '{backup_dir}') WHERE v LIKE '%__BACKUP_DIR_PLACEHOLDER__%';
+UPDATE settings SET v = '{wg_endpoint}' WHERE k = 'wg_endpoint';
+UPDATE wg_peers SET ip_address = REPLACE(ip_address, '__WG_SUBNET_PLACEHOLDER__', '{wg_subnet}') WHERE ip_address LIKE '%__WG_SUBNET_PLACEHOLDER__%';
 """
 subprocess.run(["mysql", "samba_manager", "-e", sql], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 PY_REPL
