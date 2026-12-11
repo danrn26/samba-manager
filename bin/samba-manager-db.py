@@ -352,7 +352,7 @@ def api_wg_user_config(conn, username):
         f"[Peer]\n"
         f"PublicKey = {srv_pub}\n"
         f"PresharedKey = {peer['preshared_key']}\n"
-        f"Endpoint = {endpoint}:{port}\n"
+        f"Endpoint = {endpoint if str(endpoint).endswith(f':{port}') else f'{endpoint}:{port}'}\n"
         f"AllowedIPs = {allowed_ips}\n"
         f"PersistentKeepalive = 25\n"
     )
