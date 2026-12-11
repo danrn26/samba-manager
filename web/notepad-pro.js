@@ -1312,6 +1312,7 @@ ${bodySec}
     return meta;
   }
 
+  window.__notepadProLoaded = true;
   window.openNotepadWindow = function () { return buildNotepadPro('home', '', '', false); };
   window.openNotepadWithFile = function (share, rel, name) { return buildNotepadPro(share, rel, name, window.isEpubFile(name || rel)); };
   window.openEpubEditor = function (share = 'home', rel = '', name = '') { return buildNotepadPro(share, rel, name, true); };

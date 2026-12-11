@@ -2348,9 +2348,9 @@ if (typeof openCalculatorWindow === 'function') window.openCalculatorWindow = op
 if (typeof openSettingsWindow === 'function') window.openSettingsWindow = openSettingsWindow;
 if (typeof isTxtFile === 'function') window.isTxtFile = isTxtFile;
 if (typeof openViewerWindow === 'function') window.openViewerWindow = openViewerWindow;
-if (typeof openNotepadWindow === 'function') window.openNotepadWindow = openNotepadWindow;
+if (typeof openNotepadWindow === 'function' && !window.__notepadProLoaded) window.openNotepadWindow = openNotepadWindow;
 if (typeof openNotepadFilePicker === 'function') window.openNotepadFilePicker = openNotepadFilePicker;
-if (typeof openNotepadWithFile === 'function') window.openNotepadWithFile = openNotepadWithFile;
+if (typeof openNotepadWithFile === 'function' && !window.__notepadProLoaded) window.openNotepadWithFile = openNotepadWithFile;
 if (typeof openExplorerWindow === 'function') window.openExplorerWindow = openExplorerWindow;
 if (typeof bindExplorerWindowEvents === 'function') window.bindExplorerWindowEvents = bindExplorerWindowEvents;
 if (typeof renderExplorerTabsInWindow === 'function') window.renderExplorerTabsInWindow = renderExplorerTabsInWindow;
