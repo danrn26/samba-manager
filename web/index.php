@@ -123,7 +123,6 @@ function setLoginLang(l) {
 setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'en');
 </script>
 
-<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.4"></script><?php endif; ?>
 </body>
 </html>
 <?php
@@ -4321,5 +4320,6 @@ const initFlash = document.getElementById('desktop-flash');
 if (initFlash) setTimeout(() => { initFlash.style.display = 'none'; }, 5000);
 </script>
 <script src="/notepad-pro.js?v=3.3.2"></script>
+<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.5"></script><?php endif; ?>
 </body>
 </html>
