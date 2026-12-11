@@ -122,7 +122,8 @@ function setLoginLang(l) {
 }
 setLoginLang(localStorage.getItem('win_ui_lang') || DEF_LANG || 'en');
 </script>
-<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.3"></script><?php endif; ?>
+
+<?php if ($is_admin): ?><script src="/js/admin-panel.js?v=3.3.4"></script><?php endif; ?>
 </body>
 </html>
 <?php
