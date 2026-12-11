@@ -23,7 +23,7 @@ def find_git_repo(conn):
     cands = []
     if st.get("git_repo_dir"):
         cands.append(st["git_repo_dir"].strip())
-    cands.extend(["/root/samba-manager", "/home/dan/samba-manager", "/opt/samba-manager/repo"])
+    cands.extend(["/opt/samba-manager", "/root/samba-manager", "/home/dan/samba-manager", "/opt/samba-manager/repo"])
     for p in cands:
         if p and os.path.isdir(os.path.join(p, ".git")):
             return p
