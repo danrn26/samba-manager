@@ -622,3 +622,5 @@ async function renderDetailedQuotas(container) {
   }
   container.innerHTML = html;
 }
+
+window.openAdminWindow = openAdminWindow;
