@@ -304,6 +304,12 @@ echo "💾 Backups     : ${BACKUP_DIR}"
 echo "🔌 Ports       : ${WEB_PORT}/tcp (Web), 445/tcp (SMB), 51820/udp (WireGuard)"
 echo "============================================================"
 
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+cat << 'WG_SYSCTL' > /etc/sysctl.d/99-wg-forward.conf
+net.ipv4.ip_forward=1
+WG_SYSCTL
+sysctl --system >/dev/null 2>&1 || true
+
 if systemctl list-unit-files | grep -q "wg-quick@wg0.service"; then
   mkdir -p /etc/systemd/system/wg-quick@wg0.service.d
   cat << 'WG_DROPIN' > /etc/systemd/system/wg-quick@wg0.service.d/internet-acl.conf
