@@ -168,6 +168,47 @@ RestartSec=2
 WantedBy=multi-user.target
 UNIT
 
+groupadd -f smbusers
+cp -n /etc/samba/smb.conf /etc/samba/smb.conf.orig 2>/dev/null || true
+cat << 'SMBCONF' > /etc/samba/smb.conf
+[global]
+   workgroup = WORKGROUP
+   server string = %h Samba Server
+   server role = standalone server
+   security = user
+   map to guest = Bad User
+   log file = /var/log/samba/log.%m
+   max log size = 1000
+   logging = file
+   panic action = /usr/share/samba/panic-action %d
+   obey pam restrictions = yes
+   unix password sync = yes
+   passwd program = /usr/bin/passwd %u
+   passwd chat = *Enter\snew\s*\spassword:* %n\n *Retype\snew\s*\spassword:* %n\n *password\supdated\ssuccessfully* .
+   pam password change = yes
+   usershare allow guests = no
+
+[homes]
+   comment = Home Directories
+   path = /data/users/%S
+   browseable = no
+   read only = no
+   create mask = 0660
+   directory mask = 0770
+   valid users = %S
+   dfree command = /opt/samba-manager/bin/smb-dfree.sh
+
+[Public]
+   comment = Shared Public Folder
+   path = /data/global
+   browseable = yes
+   read only = no
+   guest ok = no
+   valid users = @smbusers
+   create mask = 0666
+   directory mask = 0777
+SMBCONF
+
 systemctl daemon-reload
 systemctl enable --now smbd nmbd || systemctl enable --now smbd
 systemctl enable --now samba-manager-api.service
@@ -176,7 +217,8 @@ sleep 2
 
 echo "👤 [6/6] Creating initial admin user (${ADMIN_USER})..."
 python3 "${APP_BASE}/bin/samba-manager-db.py" --api-status >/dev/null 2>&1 || true
-python3 "${APP_BASE}/bin/samba-manager-db.py" --api-add-user "${ADMIN_USER}" "${ADMIN_PASS}" "0" || true
+python3 "${APP_BASE}/bin/samba-manager-db.py" --api-add-user "${ADMIN_USER}" "${ADMIN_PASS}" "0"
+usermod -aG smbusers "${ADMIN_USER}" || true || true
 python3 "${APP_BASE}/bin/samba-manager-db.py" --api-set-admins "${ADMIN_USER}" || true
 
 # Ouvrir les ports dans UFW si actif
