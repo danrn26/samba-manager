@@ -9,7 +9,7 @@ async function openAdminPeerQr(username) {
   fd.append('action', 'ajax_admin');
   fd.append('sub_action', 'wg_peer_config');
   fd.append('user', username);
-  const r = await fetch('/', { method: 'POST', body: fd });
+  const r = await fetch('/api/admin.php', { method: 'POST', body: fd });
   const j = await r.json();
   if (!j.ok) { showToast(j.error || 'Error', 'err'); return; }
   showWgConfigModal(j);
@@ -574,7 +574,7 @@ async function checkAppUpdate(meta, silent = false) {
     fd.append('csrf', CSRF_TOKEN);
     fd.append('action', 'ajax_admin');
     fd.append('sub_action', 'check_update');
-    const r = await fetch('/', { method: 'POST', body: fd });
+    const r = await fetch('/api/admin.php', { method: 'POST', body: fd });
     const j = await r.json();
     if (!j.ok) {
       if (!silent) showToast(j.error || 'Erreur vérification MAJ', 'err');
@@ -601,7 +601,7 @@ async function refreshAdminStatus(meta) {
   const busy = meta && meta.bodyEl.querySelector('.admin-busy-bar');
   if (busy) busy.style.display = 'block';
   try {
-    const r = await fetch('/?ajax_admin_status=1');
+    const r = await fetch('/api/admin.php?ajax_admin_status=1');
     const j = await r.json();
     if (j.ok && j.status) {
       adminStatusData = j.status;
