@@ -624,3 +624,68 @@ async function renderDetailedQuotas(container) {
 }
 
 window.openAdminWindow = openAdminWindow;
+
+function showWgConfigModal(wgData) {
+  document.getElementById('wg-qr-title').textContent = `🔒 WireGuard — ${wgData.username} (${wgData.ip})`;
+  const svgBox = document.getElementById('wg-qr-svg');
+  if (wgData.qr_svg) {
+    svgBox.innerHTML = wgData.qr_svg;
+    svgBox.style.display = 'inline-flex';
+  } else {
+    svgBox.style.display = 'none';
+  }
+  document.getElementById('wg-qr-conf').textContent = wgData.config_text || '';
+  document.getElementById('wg-qr-dl').href = `?download_wg=${encodeURIComponent(wgData.username)}`;
+  openModal('modal-wg-qr');
+}
+
+async function checkAppUpdate(meta, silent = false) {
+  const bar = meta && meta.bodyEl.querySelector('.admin-update-bar');
+  const msgEl = meta && meta.bodyEl.querySelector('.admin-update-msg');
+  const verBadge = meta && meta.bodyEl.querySelector('.admin-ver-badge');
+  try {
+    const fd = new FormData();
+    fd.append('csrf', CSRF_TOKEN);
+    fd.append('action', 'ajax_admin');
+    fd.append('sub_action', 'check_update');
+    const r = await fetch('/', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!j.ok) {
+      if (!silent) showToast(j.error || 'Erreur vérification MAJ', 'err');
+      return;
+    }
+    if (verBadge && j.current_version) verBadge.textContent = 'v' + j.current_version;
+    if (j.update_available && bar && msgEl) {
+      msgEl.innerHTML = `🚀 <strong>Nouvelle version disponible : v${escHtml(j.remote_version)}</strong> (actuelle : v${escHtml(j.current_version)})`;
+      bar.style.display = 'flex';
+      if (!silent) showToast(`Mise à jour v${j.remote_version} disponible !`, 'ok');
+    } else {
+      if (bar) bar.style.display = 'none';
+      if (!silent) {
+        if (j.error) showToast('Vérification impossible : ' + j.error, 'err');
+        else showToast(`Application à jour (v${j.current_version})`, 'ok');
+      }
+    }
+  } catch (e) {
+    if (!silent) showToast('Erreur réseau lors de la vérification', 'err');
+  }
+}
+
+async function refreshAdminStatus(meta) {
+  const busy = meta && meta.bodyEl.querySelector('.admin-busy-bar');
+  if (busy) busy.style.display = 'block';
+  try {
+    const r = await fetch('/?ajax_admin_status=1');
+    const j = await r.json();
+    if (j.ok && j.status) {
+      adminStatusData = j.status;
+      if (meta) renderAdminHub(meta);
+    } else {
+      showToast(j.error || 'Error', 'err');
+    }
+  } catch (e) {
+    showToast('Network error', 'err');
+  } finally {
+    if (busy) busy.style.display = 'none';
+  }
+}
