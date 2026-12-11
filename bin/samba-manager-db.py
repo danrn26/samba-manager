@@ -1772,6 +1772,7 @@ def main(custom_argv=None, shared_conn=None):
         argv = sys.argv
     cmd = argv[1] if len(argv) > 1 else ""
 
+    init_db(conn)
     if cmd == "--init-db":
         init_db(conn)
         print("OK")
