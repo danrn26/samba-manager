@@ -1935,7 +1935,6 @@ def main(custom_argv=None, shared_conn=None):
         _fw_save()
         print("OK")
         return
-
     if "--api-fw-edit" in argv:
         idx = argv.index("--api-fw-edit")
         fw_rule_num = argv[idx + 1] if len(argv) > idx + 1 else ""
@@ -1944,6 +1943,23 @@ def main(custom_argv=None, shared_conn=None):
         src_ip = (argv[idx + 4] if len(argv) > idx + 4 else "").strip()
         if not fw_rule_num.isdigit() or proto not in ("tcp", "udp") or not (1 <= int(port) <= 65535):
             sys.exit("Invalid parameters for fw-edit")
+        line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == fw_rule_num), "")
+        if "dpt:22" in line_txt or "dports 22" in line_txt:
+            sys.exit("Refusing to edit/delete SSH port 22 rule")
+        r_del = run(["iptables", "-D", "INPUT", fw_rule_num])
+        if r_del.returncode != 0:
+            sys.exit(r_del.stderr or r_del.stdout)
+        cmd_fw = ["iptables", "-I", "INPUT", "3", "-p", proto, "--dport", port]
+        if src_ip:
+            cmd_fw += ["-s", src_ip]
+        cmd_fw += ["-j", "ACCEPT"]
+        r_add = run(cmd_fw)
+        if r_add.returncode != 0:
+            sys.exit(r_add.stderr or r_add.stdout)
+        _fw_save()
+        print("OK")
+        return
+
         line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == fw_rule_num), "")
         if "dpt:22" in line_txt or "dports 22" in line_txt:
             sys.exit("Refusing to edit/delete SSH port 22 rule")
