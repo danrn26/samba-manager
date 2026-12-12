@@ -62,7 +62,7 @@ function openAdminWindow(initialTab = 'users') {
 }
 
 function renderAdminHub(meta) {
-  if (meta && meta.adminActiveTab === 'firewall') { meta.bodyEl.insertAdjacentHTML('beforeend', renderFirewallTab(adminStatusData || {})); return; }
+  if (meta && meta.adminActiveTab === 'firewall') { if (meta.bodyEl.lastElementChild) { const targetEl = meta.bodyEl.querySelector('.admin-tab-body, .tab-content') || meta.bodyEl; while (targetEl.children.length > 1) targetEl.removeChild(targetEl.lastElementChild); targetEl.innerHTML = renderFirewallTab(adminStatusData || {}); }; return; }
   const b = meta.bodyEl;
   const tab = meta.adminActiveTab || 'users';
   if (typeof meta._stopMonPoll === 'function') meta._stopMonPoll();
