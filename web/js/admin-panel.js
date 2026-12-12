@@ -679,45 +679,138 @@ async function refreshAdminStatus(meta, opts = {}) {
 window.openAdminWindow = openAdminWindow;
 
 
+function fwStartEditRow(btn, num, proto, port, srcIp) {
+  const tr = btn.closest('tr');
+  if (!tr) return;
+  if (!tr.dataset.origHtml) tr.dataset.origHtml = tr.innerHTML;
+  const cleanSrc = (!srcIp || srcIp === '0.0.0.0/0') ? '' : srcIp;
+  tr.innerHTML = `
+    <td><strong>${escHtml(String(num))}</strong></td>
+    <td><span class="tag">ACCEPT</span></td>
+    <td>
+      <select class="fw-edit-proto" style="width:82px;padding:4px 6px">
+        <option value="tcp" ${proto === 'tcp' ? 'selected' : ''}>TCP</option>
+        <option value="udp" ${proto === 'udp' ? 'selected' : ''}>UDP</option>
+      </select>
+    </td>
+    <td>
+      <input type="text" class="fw-edit-src" value="${escHtml(cleanSrc)}" placeholder="0.0.0.0/0 ou CIDR" style="width:100%;padding:4px 6px">
+    </td>
+    <td>
+      <input type="number" class="fw-edit-port" min="1" max="65535" value="${escHtml(String(port || '8088'))}" placeholder="Port" style="width:110px;padding:4px 6px">
+    </td>
+    <td style="white-space:nowrap">
+      <div class="act-row" style="gap:6px;flex-wrap:nowrap">
+        <button type="button" class="btn-win" onclick="fwSaveEditRow(this, '${escHtml(String(num))}')">Enregistrer</button>
+        <button type="button" class="btn-win sec" onclick="fwCancelEditRow(this)">Annuler</button>
+      </div>
+    </td>`;
+}
+
+function fwCancelEditRow(btn) {
+  const tr = btn.closest('tr');
+  if (tr && tr.dataset.origHtml) {
+    tr.innerHTML = tr.dataset.origHtml;
+  }
+}
+
+function fwSaveEditRow(btn, num) {
+  const tr = btn.closest('tr');
+  if (!tr) return;
+  const proto = (tr.querySelector('.fw-edit-proto')?.value || 'tcp').trim().toLowerCase();
+  const port = parseInt(tr.querySelector('.fw-edit-port')?.value || '0', 10);
+  const srcIp = (tr.querySelector('.fw-edit-src')?.value || '').trim();
+  if (!port || port < 1 || port > 65535) {
+    showToast('Port invalide (1-65535)', 'err');
+    return;
+  }
+  const form = document.createElement('form');
+  form.style.display = 'none';
+  const payload = {
+    sub_action: 'fw_edit',
+    fw_rule_num: String(num),
+    fw_proto: proto,
+    fw_port: String(port),
+    fw_src: srcIp
+  };
+  for (const [k, v] of Object.entries(payload)) {
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = k;
+    inp.value = v;
+    form.appendChild(inp);
+  }
+  document.body.appendChild(form);
+  handleAdminForm(new Event('submit', { cancelable: true }), form);
+  setTimeout(() => form.remove(), 1000);
+}
+
 function renderFirewallTab(d) {
   const fw = (d && (d.firewall || (d.data && d.data.firewall) || (d.status && d.status.firewall))) || { policy: 'DROP', rules: [] };
-  const rows = (fw.rules || []).map(r => `
+  const rules = fw.rules || [];
+  const rows = rules.map(r => {
+    const raw = r.raw || '';
+    const mPort = raw.match(/dpt:(\d+)|dports\s+([0-9,]+)/);
+    const sugPort = mPort ? (mPort[1] || mPort[2].split(',')[0]) : '';
+    const sugProto = (r.prot || 'tcp').toLowerCase();
+    const sugSrc = r.src || '0.0.0.0/0';
+    const isSsh = /dpt:22\b|dports\s+[^\s]*\b22\b/.test(raw);
+    return `
     <tr>
-      <td>${escHtml(r.num || '')}</td>
-      <td><strong>${escHtml(r.target || '')}</strong></td>
-      <td>${escHtml(r.prot || '')}</td>
-      <td>${escHtml(r.src || '0.0.0.0/0')}</td>
-      <td><code>${escHtml(r.raw || '')}</code></td>
-      <td>
-        <form onsubmit="handleAdminForm(event, this)" style="display:inline">
-          <input type="hidden" name="sub_action" value="fw_del">
-          <input type="hidden" name="fw_rule_num" value="${escHtml(r.num || '')}">
-          <button type="submit" class="btn-sm btn-danger">Supprimer</button>
-        </form>
-      </td>
-    </tr>
-  `).join('');
-  return `
-    <div class="card">
-      <div class="card-header">
-        <h2>🔥 Firewall (iptables INPUT: ${escHtml(fw.policy || 'DROP')})</h2>
-      </div>
-      <form onsubmit="handleAdminForm(event, this)" class="act-stack">
-        <input type="hidden" name="sub_action" value="fw_add">
-        <div class="three-col">
-          <select name="fw_proto">
-            <option value="tcp">TCP</option>
-            <option value="udp">UDP</option>
-          </select>
-          <input type="number" name="fw_port" min="1" max="65535" placeholder="Port (ex: 8088)" required>
-          <input type="text" name="fw_source" placeholder="Source CIDR optionnel (ex: 10.66.66.0/24)">
+      <td><strong>${escHtml(r.num || '')}</strong></td>
+      <td><span class="tag">${escHtml(r.target || '')}</span></td>
+      <td><code>${escHtml(r.prot || '')}</code></td>
+      <td><code>${escHtml(sugSrc)}</code></td>
+      <td><code style="font-size:.78rem">${escHtml(raw)}</code></td>
+      <td style="white-space:nowrap">
+        <div class="act-row" style="gap:6px;flex-wrap:nowrap">
+          <button type="button" class="btn-win sec" ${isSsh ? 'disabled title="SSH 22 protégé"' : ''} onclick="fwStartEditRow(this,'${escHtml(r.num || '')}','${escHtml(sugProto)}','${escHtml(sugPort)}','${escHtml(sugSrc)}')">Modifier</button>
+          <form onsubmit="handleAdminForm(event, this)" style="display:inline;margin:0">
+            <input type="hidden" name="sub_action" value="fw_del">
+            <input type="hidden" name="fw_rule_num" value="${escHtml(r.num || '')}">
+            <button type="submit" class="btn-win danger" ${isSsh ? 'disabled title="SSH 22 protégé"' : ''}>Supprimer</button>
+          </form>
         </div>
-        <button type="submit" class="btn-primary">Ajouter & Sauvegarder</button>
-      </form>
-      <table class="data-table">
-        <thead><tr><th>#</th><th>Action</th><th>Proto</th><th>Source</th><th>Règle</th><th>Action</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
+      </td>
+    </tr>`;
+  }).join('');
+
+  return `
+  <div class="card">
+    <div class="card-header">
+      <h2>🔥 Firewall (iptables INPUT: ${escHtml(fw.policy || 'DROP')})</h2>
+      <span class="tag">${rules.length} règle(s)</span>
     </div>
-  `;
+    <form onsubmit="handleAdminForm(event, this)" class="act-row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <input type="hidden" name="sub_action" value="fw_add">
+      <select name="fw_proto" style="width:110px">
+        <option value="tcp">TCP</option>
+        <option value="udp">UDP</option>
+      </select>
+      <input type="number" name="fw_port" min="1" max="65535" placeholder="Port (ex: 8088)" required style="width:160px">
+      <input type="text" name="fw_src" placeholder="Source CIDR optionnel (ex: 10.66.66.0/24)" style="flex:1;min-width:220px">
+      <button type="submit" class="btn-win">Ajouter &amp; Sauvegarder</button>
+    </form>
+    <table class="win-table">
+      <colgroup>
+        <col style="width:6%">
+        <col style="width:11%">
+        <col style="width:9%">
+        <col style="width:18%">
+        <col style="width:38%">
+        <col style="width:18%">
+      </colgroup>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Action</th>
+          <th>Proto</th>
+          <th>Source</th>
+          <th>Règle</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>${rows || '<tr><td colspan="6">Aucune règle</td></tr>'}</tbody>
+    </table>
+  </div>`;
 }
