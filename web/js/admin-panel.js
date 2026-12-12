@@ -62,6 +62,7 @@ function openAdminWindow(initialTab = 'users') {
 }
 
 function renderAdminHub(meta) {
+  if (meta && meta.adminActiveTab === 'firewall') { meta.bodyEl.insertAdjacentHTML('beforeend', renderFirewallTab(adminStatusData || {})); return; }
   const b = meta.bodyEl;
   const tab = meta.adminActiveTab || 'users';
   if (typeof meta._stopMonPoll === 'function') meta._stopMonPoll();

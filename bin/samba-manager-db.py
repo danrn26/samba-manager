@@ -2204,6 +2204,33 @@ def main(custom_argv=None, shared_conn=None):
             cur.execute("REPLACE INTO settings (k, v) VALUES ('admin_users', %s)", (val,))
         log_audit(conn, "ADMIN_USERS", val, "Web admins updated")
         print("OK")
+    elif cmd == "--api-fw-add":
+        proto = (argv[2] if len(argv) > 2 else "tcp").lower()
+        port = str(int(argv[3])) if len(argv) > 3 else "0"
+        src_ip = (argv[4] if len(argv) > 4 else "").strip()
+        if proto not in ("tcp", "udp") or not (1 <= int(port) <= 65535):
+            sys.exit("Invalid proto or port")
+        cmd_fw = ["iptables", "-I", "INPUT", "3", "-p", proto, "--dport", port]
+        if src_ip:
+            cmd_fw += ["-s", src_ip]
+        cmd_fw += ["-j", "ACCEPT"]
+        r = run(cmd_fw)
+        if r.returncode != 0:
+            sys.exit(r.stderr or r.stdout)
+        _fw_save()
+        print("OK")
+    elif cmd == "--api-fw-del":
+        rule_num = argv[2] if len(argv) > 2 else ""
+        if not rule_num.isdigit():
+            sys.exit("Invalid rule number")
+        line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == rule_num), "")
+        if "dpt:22" in line_txt or "dports 22" in line_txt:
+            sys.exit("Refusing to delete SSH port 22 rule")
+        r = run(["iptables", "-D", "INPUT", rule_num])
+        if r.returncode != 0:
+            sys.exit(r.stderr or r.stdout)
+        _fw_save()
+        print("OK")
     else:
         sys.exit("Unknown command")
 
