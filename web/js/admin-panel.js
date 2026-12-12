@@ -679,25 +679,31 @@ async function refreshAdminStatus(meta, opts = {}) {
 window.openAdminWindow = openAdminWindow;
 
 
-function fwStartEditRow(btn, num, proto, port, srcIp) {
+function fwStartEditRow(btn, num, proto, port, srcIp, iface, ifacesList) {
   const tr = btn.closest('tr');
   if (!tr) return;
   if (!tr.dataset.origHtml) tr.dataset.origHtml = tr.innerHTML;
   const cleanSrc = (!srcIp || srcIp === '0.0.0.0/0') ? '' : srcIp;
+  const curIf = (!iface || iface === '*') ? '' : iface;
+  const allIfs = Array.from(new Set(['', ...(Array.isArray(ifacesList) ? ifacesList : []), curIf].filter(Boolean)));
+  const ifOpts = ['<option value="">Toutes (*)</option>', ...allIfs.map(n => `<option value="${escHtml(n)}" ${curIf === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
   tr.innerHTML = `
     <td><strong>${escHtml(String(num))}</strong></td>
     <td><span class="tag">ACCEPT</span></td>
     <td>
-      <select class="fw-edit-proto" style="width:82px;padding:4px 6px">
+      <select class="fw-edit-proto" style="width:78px;padding:4px 6px">
         <option value="tcp" ${proto === 'tcp' ? 'selected' : ''}>TCP</option>
         <option value="udp" ${proto === 'udp' ? 'selected' : ''}>UDP</option>
       </select>
     </td>
     <td>
+      <select class="fw-edit-iface" style="width:105px;padding:4px 6px">${ifOpts}</select>
+    </td>
+    <td>
       <input type="text" class="fw-edit-src" value="${escHtml(cleanSrc)}" placeholder="0.0.0.0/0 ou CIDR" style="width:100%;padding:4px 6px">
     </td>
     <td>
-      <input type="number" class="fw-edit-port" min="1" max="65535" value="${escHtml(String(port || '8088'))}" placeholder="Port" style="width:110px;padding:4px 6px">
+      <input type="number" class="fw-edit-port" min="1" max="65535" value="${escHtml(String(port || '8088'))}" placeholder="Port" style="width:95px;padding:4px 6px">
     </td>
     <td style="white-space:nowrap">
       <div class="act-row" style="gap:6px;flex-wrap:nowrap">
@@ -718,6 +724,7 @@ function fwSaveEditRow(btn, num) {
   const tr = btn.closest('tr');
   if (!tr) return;
   const proto = (tr.querySelector('.fw-edit-proto')?.value || 'tcp').trim().toLowerCase();
+  const iface = (tr.querySelector('.fw-edit-iface')?.value || '').trim();
   const port = parseInt(tr.querySelector('.fw-edit-port')?.value || '0', 10);
   const srcIp = (tr.querySelector('.fw-edit-src')?.value || '').trim();
   if (!port || port < 1 || port > 65535) {
@@ -731,7 +738,8 @@ function fwSaveEditRow(btn, num) {
     fw_rule_num: String(num),
     fw_proto: proto,
     fw_port: String(port),
-    fw_src: srcIp
+    fw_src: srcIp,
+    fw_iface: iface
   };
   for (const [k, v] of Object.entries(payload)) {
     const inp = document.createElement('input');
@@ -746,25 +754,32 @@ function fwSaveEditRow(btn, num) {
 }
 
 function renderFirewallTab(d) {
-  const fw = (d && (d.firewall || (d.data && d.data.firewall) || (d.status && d.status.firewall))) || { policy: 'DROP', rules: [] };
+  const fw = (d && (d.firewall || (d.data && d.data.firewall) || (d.status && d.status.firewall))) || { policy: 'DROP', rules: [], interfaces: [] };
   const rules = fw.rules || [];
+  const ifaces = Array.isArray(fw.interfaces) && fw.interfaces.length ? fw.interfaces : ['eth0'];
+  window.__fwInterfacesCache = ifaces;
+  const ifaceOptions = ['<option value="">Interface: Toutes (*)</option>', ...ifaces.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`)].join('');
+
   const rows = rules.map(r => {
     const raw = r.raw || '';
     const mPort = raw.match(/dpt:(\d+)|dports\s+([0-9,]+)/);
     const sugPort = mPort ? (mPort[1] || mPort[2].split(',')[0]) : '';
     const sugProto = (r.prot || 'tcp').toLowerCase();
     const sugSrc = r.src || '0.0.0.0/0';
+    const mIn = raw.match(/\bin\s+([^\s]+)/);
+    const sugIface = r.iface || (mIn ? mIn[1] : '*');
     const isSsh = /dpt:22\b|dports\s+[^\s]*\b22\b/.test(raw);
     return `
     <tr>
       <td><strong>${escHtml(r.num || '')}</strong></td>
       <td><span class="tag">${escHtml(r.target || '')}</span></td>
       <td><code>${escHtml(r.prot || '')}</code></td>
+      <td><code>${escHtml(sugIface)}</code></td>
       <td><code>${escHtml(sugSrc)}</code></td>
       <td><code style="font-size:.78rem">${escHtml(raw)}</code></td>
       <td style="white-space:nowrap">
         <div class="act-row" style="gap:6px;flex-wrap:nowrap">
-          <button type="button" class="btn-win sec" ${isSsh ? 'disabled title="SSH 22 protégé"' : ''} onclick="fwStartEditRow(this,'${escHtml(r.num || '')}','${escHtml(sugProto)}','${escHtml(sugPort)}','${escHtml(sugSrc)}')">Modifier</button>
+          <button type="button" class="btn-win sec" ${isSsh ? 'disabled title="SSH 22 protégé"' : ''} onclick="fwStartEditRow(this,'${escHtml(r.num || '')}','${escHtml(sugProto)}','${escHtml(sugPort)}','${escHtml(sugSrc)}','${escHtml(sugIface)}',window.__fwInterfacesCache)">Modifier</button>
           <form onsubmit="handleAdminForm(event, this)" style="display:inline;margin:0">
             <input type="hidden" name="sub_action" value="fw_del">
             <input type="hidden" name="fw_rule_num" value="${escHtml(r.num || '')}">
@@ -783,22 +798,23 @@ function renderFirewallTab(d) {
     </div>
     <form onsubmit="handleAdminForm(event, this)" class="act-row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
       <input type="hidden" name="sub_action" value="fw_add">
-      <select name="fw_proto" style="width:110px">
+      <select name="fw_proto" style="width:105px">
         <option value="tcp">TCP</option>
         <option value="udp">UDP</option>
       </select>
-      <input type="number" name="fw_port" min="1" max="65535" placeholder="Port (ex: 8088)" required style="width:160px">
+      <input type="number" name="fw_port" min="1" max="65535" placeholder="Port (ex: 8088)" required style="width:145px">
+      <select name="fw_iface" style="width:175px">${ifaceOptions}</select>
       <input type="text" name="fw_src" placeholder="Source CIDR optionnel (ex: 10.66.66.0/24)" style="flex:1;min-width:190px">
-      <input type="text" name="fw_iface" placeholder="Interface (ex: eth0)" style="width:150px">
       <button type="submit" class="btn-win">Ajouter &amp; Sauvegarder</button>
     </form>
     <table class="win-table">
       <colgroup>
-        <col style="width:6%">
-        <col style="width:11%">
-        <col style="width:9%">
-        <col style="width:18%">
-        <col style="width:38%">
+        <col style="width:5%">
+        <col style="width:10%">
+        <col style="width:8%">
+        <col style="width:10%">
+        <col style="width:15%">
+        <col style="width:34%">
         <col style="width:18%">
       </colgroup>
       <thead>
@@ -806,12 +822,13 @@ function renderFirewallTab(d) {
           <th>#</th>
           <th>Action</th>
           <th>Proto</th>
+          <th>Interface</th>
           <th>Source</th>
           <th>Règle</th>
           <th>Actions</th>
         </tr>
       </thead>
-      <tbody>${rows || '<tr><td colspan="6">Aucune règle</td></tr>'}</tbody>
+      <tbody>${rows || '<tr><td colspan="7">Aucune règle</td></tr>'}</tbody>
     </table>
   </div>`;
 }
