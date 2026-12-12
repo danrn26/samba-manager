@@ -1637,6 +1637,35 @@ def api_set_data_dir(conn, new_raw_dir, move_flag):
     finally:
         run(["systemctl", "start", "smbd", "nmbd"])
 
+import subprocess as _sp
+
+def _fw_list_rules():
+    res = _sp.run(["iptables", "-L", "INPUT", "-n", "--line-numbers"], capture_output=True, text=True, check=False)
+    pol = "DROP"
+    rules = []
+    for line in (res.stdout or "").splitlines():
+        if line.startswith("Chain INPUT (policy "):
+            pol = line.split("policy ", 1)[1].split(")", 1)[0].strip()
+        elif line and line[0].isdigit():
+            parts = line.split()
+            if len(parts) >= 5:
+                rules.append({
+                    "num": parts[0],
+                    "target": parts[1],
+                    "prot": parts[2],
+                    "src": parts[4],
+                    "raw": line,
+                })
+    return {"policy": pol, "rules": rules}
+
+
+def _fw_save():
+    Path("/etc/iptables").mkdir(parents=True, exist_ok=True)
+    saved = _sp.run(["iptables-save"], capture_output=True, text=True, check=False)
+    if saved.returncode == 0 and saved.stdout:
+        Path("/etc/iptables/rules.v4").write_text(saved.stdout, encoding="utf-8")
+
+
 def get_system_monitoring():
     import time
     def read_cpu():
@@ -2241,33 +2270,6 @@ if __name__ == "__main__":
     except Exception as e:
         print(str(e), file=sys.stderr)
         sys.exit(1)
-
-
-def _fw_list_rules():
-    res = run(["iptables", "-L", "INPUT", "-n", "--line-numbers"])
-    pol = "DROP"
-    rules = []
-    for line in res.stdout.splitlines():
-        if line.startswith("Chain INPUT (policy "):
-            pol = line.split("policy ", 1)[1].split(")", 1)[0].strip()
-        elif line and line[0].isdigit():
-            parts = line.split()
-            if len(parts) >= 5:
-                rules.append({
-                    "num": parts[0],
-                    "target": parts[1],
-                    "prot": parts[2],
-                    "src": parts[4],
-                    "raw": line,
-                })
-    return {"policy": pol, "rules": rules}
-
-
-def _fw_save():
-    Path("/etc/iptables").mkdir(parents=True, exist_ok=True)
-    saved = run(["iptables-save"])
-    if saved.returncode == 0:
-        Path("/etc/iptables/rules.v4").write_text(saved.stdout, encoding="utf-8")
 
 
 if "--api-fw-add" in sys.argv:
