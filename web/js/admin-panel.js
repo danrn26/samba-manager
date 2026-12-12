@@ -680,7 +680,7 @@ window.openAdminWindow = openAdminWindow;
 
 
 function renderFirewallTab(d) {
-  const fw = (d && d.firewall) || { policy: 'DROP', rules: [] };
+  const fw = (d && (d.firewall || (d.data && d.data.firewall) || (d.status && d.status.firewall))) || { policy: 'DROP', rules: [] };
   const rows = (fw.rules || []).map(r => `
     <tr>
       <td>${escHtml(r.num || '')}</td>
