@@ -1,20 +1,20 @@
-# Samba Manager — Web Desktop & Server Suite
+# IsrBox
 
-A self-hosted Windows 11-style web desktop and Samba administration suite for Ubuntu/Debian servers.
+A lightweight, self-hosted Web Desktop and Private Cloud environment for Linux servers. Access files, edit Office documents, manage SMB/NFS shares and WebDAV, provision per-user WireGuard VPN access, and administer the server directly from a browser.
 
-## Features / Fonctionnalités
-- **Web File Explorer**: multi-window & multi-tab explorer, drag-and-drop uploads, desktop shortcuts, Quick Access, image & PDF preview.
-- **Notepad Pro & EPUB Studio**: plain text & WYSIWYG rich text editor, colors/fonts/tables/images/links, auto-save drafts, anti-overwrite Save As modal, full EPUB 3 editor, E-Reader preview, exports (PDF/HTML/MD/TXT) and Calibre server conversion (EPUB ↔ DOCX / MOBI / AZW3).
-- **Samba & System Administration**: users, groups, quotas, scheduled & manual backups with granular restore, disk/path migration, WireGuard VPN per user with QR codes, live SMB/system monitoring, and 1-click updates.
-- **Bilingual**: English (default) & French.
+## Key Features
+- **Web Desktop**: Movable and resizable windows, internal tabs, taskbar, desktop shortcuts, saved window layouts, themes, and English/French UI.
+- **Built-In Apps**: File Explorer (drag-and-drop, column sorting, folder sizes, Quick Access, Trash, sharing), Notepad Pro (search/replace, line sort, deduplicate, TTS, reader preview, PDF print), ONLYOFFICE (.docx, .xlsx, .pptx), and calculator.
+- **Storage & Access**: Samba (SMB), NFS, WebDAV network drive mounting, and per-user WireGuard VPN with QR codes and internet gateway toggle.
+- **Admin & Monitoring**: Users, groups, quotas, /data storage paths, backups, schedules, live CPU/RAM/disk/network/WireGuard stats, audit logs, and one-click Git updates.
 
-## One-Line Installation (Fresh Ubuntu/Debian Server)
+## Architecture
+- **Frontend**: HTML5, CSS3, vanilla JavaScript, and PHP
+- **Backend**: Python 3 daemon (samba-manager-socketd) over Unix socket + MariaDB
 
-```bash
-curl -sSL https://raw.githubusercontent.com/danrn26/samba-manager/main/install.sh | sudo bash
-```
+## Installation & Updates
+Clone the repository onto a Debian/Ubuntu server:
+git clone https://github.com/danrn26/isrbox.git /opt/samba-manager
 
-### Requirements
-- Fresh Ubuntu Server 22.04 / 24.04 (or Debian 12) with `root` / `sudo` access.
-- 2 GB RAM recommended if Calibre conversion is enabled.
-- Ports: `8088/tcp` (Web UI), `445/tcp` (SMB), `51820/udp` (WireGuard VPN).
+To update an existing installation:
+cd /opt/samba-manager && git pull origin main && systemctl restart samba-manager-api.service
