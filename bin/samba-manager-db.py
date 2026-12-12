@@ -368,7 +368,7 @@ def sync_wg_config(conn):
 
     is_active = run(["systemctl", "is-active", "wg-quick@wg0"]).stdout.strip() == "active"
     if is_active:
-        stripped = run(["wg-quick", "strip", "wg0"])
+        stripped = run(["wg-quick", "strip", WG_CONF])
         if stripped.returncode == 0 and stripped.stdout.strip():
             with tempfile.NamedTemporaryFile("w", delete=False) as tf:
                 tf.write(stripped.stdout)
