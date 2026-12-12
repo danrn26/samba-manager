@@ -2213,3 +2213,73 @@ if __name__ == "__main__":
     except Exception as e:
         print(str(e), file=sys.stderr)
         sys.exit(1)
+
+
+def _fw_list_rules():
+    res = run(["iptables", "-L", "INPUT", "-n", "--line-numbers"])
+    pol = "DROP"
+    rules = []
+    for line in res.stdout.splitlines():
+        if line.startswith("Chain INPUT (policy "):
+            pol = line.split("policy ", 1)[1].split(")", 1)[0].strip()
+        elif line and line[0].isdigit():
+            parts = line.split()
+            if len(parts) >= 5:
+                rules.append({
+                    "num": parts[0],
+                    "target": parts[1],
+                    "prot": parts[2],
+                    "src": parts[4],
+                    "raw": line,
+                })
+    return {"policy": pol, "rules": rules}
+
+
+def _fw_save():
+    Path("/etc/iptables").mkdir(parents=True, exist_ok=True)
+    saved = run(["iptables-save"])
+    if saved.returncode == 0:
+        Path("/etc/iptables/rules.v4").write_text(saved.stdout, encoding="utf-8")
+
+
+if "--api-fw-add" in sys.argv:
+    idx = sys.argv.index("--api-fw-add")
+    proto = (sys.argv[idx + 1] if len(sys.argv) > idx + 1 else "tcp").lower()
+    port = str(int(sys.argv[idx + 2])) if len(sys.argv) > idx + 2 else "0"
+    src_ip = (sys.argv[idx + 3] if len(sys.argv) > idx + 3 else "").strip()
+    if proto not in ("tcp", "udp") or not (1 <= int(port) <= 65535):
+        print("Invalid proto or port")
+        sys.exit(1)
+    cmd = ["iptables", "-I", "INPUT", "3", "-p", proto, "--dport", port]
+    if src_ip:
+        cmd += ["-s", src_ip]
+    cmd += ["-j", "ACCEPT"]
+    r = run(cmd)
+    if r.returncode != 0:
+        print(r.stderr or r.stdout)
+        sys.exit(1)
+    _fw_save()
+    print("OK")
+    sys.exit(0)
+
+if "--api-fw-del" in sys.argv:
+    idx = sys.argv.index("--api-fw-del")
+    rule_num = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else ""
+    if not rule_num.isdigit():
+        print("Invalid rule number")
+        sys.exit(1)
+    line_txt = ""
+    for item in _fw_list_rules()["rules"]:
+        if item["num"] == rule_num:
+            line_txt = item["raw"]
+            break
+    if "dpt:22" in line_txt or "dports 22" in line_txt:
+        print("Refusing to delete SSH port 22 rule")
+        sys.exit(1)
+    r = run(["iptables", "-D", "INPUT", rule_num])
+    if r.returncode != 0:
+        print(r.stderr or r.stdout)
+        sys.exit(1)
+    _fw_save()
+    print("OK")
+    sys.exit(0)

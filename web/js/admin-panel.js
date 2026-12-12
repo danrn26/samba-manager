@@ -671,3 +671,47 @@ async function refreshAdminStatus(meta, opts = {}) {
 }
 
 window.openAdminWindow = openAdminWindow;
+
+
+function renderFirewallTab(d) {
+  const fw = (d && d.firewall) || { policy: 'DROP', rules: [] };
+  const rows = (fw.rules || []).map(r => `
+    <tr>
+      <td>${escHtml(r.num || '')}</td>
+      <td><strong>${escHtml(r.target || '')}</strong></td>
+      <td>${escHtml(r.prot || '')}</td>
+      <td>${escHtml(r.src || '0.0.0.0/0')}</td>
+      <td><code>${escHtml(r.raw || '')}</code></td>
+      <td>
+        <form onsubmit="handleAdminForm(event, this)" style="display:inline">
+          <input type="hidden" name="sub_action" value="fw_del">
+          <input type="hidden" name="fw_rule_num" value="${escHtml(r.num || '')}">
+          <button type="submit" class="btn-sm btn-danger">Supprimer</button>
+        </form>
+      </td>
+    </tr>
+  `).join('');
+  return `
+    <div class="card">
+      <div class="card-header">
+        <h2>🔥 Firewall (iptables INPUT: ${escHtml(fw.policy || 'DROP')})</h2>
+      </div>
+      <form onsubmit="handleAdminForm(event, this)" class="act-stack">
+        <input type="hidden" name="sub_action" value="fw_add">
+        <div class="three-col">
+          <select name="fw_proto">
+            <option value="tcp">TCP</option>
+            <option value="udp">UDP</option>
+          </select>
+          <input type="number" name="fw_port" min="1" max="65535" placeholder="Port (ex: 8088)" required>
+          <input type="text" name="fw_source" placeholder="Source CIDR optionnel (ex: 10.66.66.0/24)">
+        </div>
+        <button type="submit" class="btn-primary">Ajouter & Sauvegarder</button>
+      </form>
+      <table class="data-table">
+        <thead><tr><th>#</th><th>Action</th><th>Proto</th><th>Source</th><th>Règle</th><th>Action</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}

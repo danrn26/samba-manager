@@ -66,6 +66,12 @@ if ($sub === 'add_user') {
 } elseif ($sub === 'wg_regen') {
     [$rc, $msg] = call_mgr(['--api-wg-regen', $_POST['user'] ?? '']);
     $okMsg = 'WireGuard keys regenerated / Clés WireGuard régénérées.';
+} elseif ($sub === 'fw_add') {
+    [$rc, $msg] = call_mgr(['--api-fw-add', $_POST['fw_proto'] ?? 'tcp', $_POST['fw_port'] ?? '', $_POST['fw_source'] ?? '']);
+    $okMsg = 'Firewall rule added / Règle pare-feu ajoutée.';
+} elseif ($sub === 'fw_del') {
+    [$rc, $msg] = call_mgr(['--api-fw-del', $_POST['fw_rule_num'] ?? '']);
+    $okMsg = 'Firewall rule deleted / Règle pare-feu supprimée.';
 } elseif ($sub === 'wg_toggle') {
     [$rc, $msg] = call_mgr(['--api-wg-toggle', $_POST['user'] ?? '', $_POST['enabled'] ?? '1']);
     $okMsg = 'WireGuard peer updated / Accès VPN mis à jour.';
