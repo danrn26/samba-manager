@@ -37,6 +37,13 @@ function openAdminWindow(initialTab = 'users') {
     const tpl = document.getElementById('tpl-admin-hub');
     if (tpl) meta.bodyEl.appendChild(tpl.content.cloneNode(true));
     meta.adminActiveTab = initialTab;
+    meta._stopMonPoll = () => {
+      if (meta._monPollTimer) {
+        clearInterval(meta._monPollTimer);
+        meta._monPollTimer = null;
+      }
+    };
+    if (Array.isArray(meta.cleanups)) meta.cleanups.push(meta._stopMonPoll);
     meta.bodyEl.querySelectorAll('.admin-tab-btn').forEach(btn => {
       btn.onclick = () => {
         meta.adminActiveTab = btn.dataset.atab;
@@ -57,6 +64,20 @@ function openAdminWindow(initialTab = 'users') {
 function renderAdminHub(meta) {
   const b = meta.bodyEl;
   const tab = meta.adminActiveTab || 'users';
+  if (typeof meta._stopMonPoll === 'function') meta._stopMonPoll();
+  if (tab === 'monitoring') {
+    meta._monPollTimer = setInterval(() => {
+      if (!meta.el || !meta.el.isConnected || meta.adminActiveTab !== 'monitoring') {
+        if (typeof meta._stopMonPoll === 'function') meta._stopMonPoll();
+        return;
+      }
+      if (meta._monPollBusy) return;
+      meta._monPollBusy = true;
+      refreshAdminStatus(meta, { silent: true }).finally(() => {
+        meta._monPollBusy = false;
+      });
+    }, 3000);
+  }
   meta.titleEl.textContent = `${t('desk_admin')} — ${t('tab_' + tab)}`;
   meta.taskLabelEl.textContent = t('desk_admin');
 
@@ -629,8 +650,9 @@ async function checkAppUpdate(meta, silent = false) {
   }
 }
 
-async function refreshAdminStatus(meta) {
-  const busy = meta && meta.bodyEl.querySelector('.admin-busy-bar');
+async function refreshAdminStatus(meta, opts = {}) {
+  const silent = !!(opts && opts.silent);
+  const busy = !silent && meta && meta.bodyEl.querySelector('.admin-busy-bar');
   if (busy) busy.style.display = 'block';
   try {
     const r = await fetch('/api/admin.php?ajax_admin_status=1');
@@ -638,11 +660,11 @@ async function refreshAdminStatus(meta) {
     if (j.ok && j.status) {
       adminStatusData = j.status;
       if (meta) renderAdminHub(meta);
-    } else {
+    } else if (!silent) {
       showToast(j.error || 'Error', 'err');
     }
   } catch (e) {
-    showToast('Network error', 'err');
+    if (!silent) showToast('Network error', 'err');
   } finally {
     if (busy) busy.style.display = 'none';
   }
