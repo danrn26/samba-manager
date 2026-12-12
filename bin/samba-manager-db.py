@@ -1919,6 +1919,39 @@ def main(custom_argv=None, shared_conn=None):
         argv = ["samba-manager-db.py"] + json.loads(sys.stdin.read())
     else:
         argv = sys.argv
+    if "--api-fw-add" in argv:
+        idx = argv.index("--api-fw-add")
+        proto = (argv[idx + 1] if len(argv) > idx + 1 else "tcp").lower()
+        port = str(int(argv[idx + 2])) if len(argv) > idx + 2 else "0"
+        src_ip = (argv[idx + 3] if len(argv) > idx + 3 else "").strip()
+        if proto not in ("tcp", "udp") or not (1 <= int(port) <= 65535):
+            sys.exit("Invalid proto or port")
+        cmd_fw = ["iptables", "-I", "INPUT", "3", "-p", proto, "--dport", port]
+        if src_ip:
+            cmd_fw += ["-s", src_ip]
+        cmd_fw += ["-j", "ACCEPT"]
+        r = run(cmd_fw)
+        if r.returncode != 0:
+            sys.exit(r.stderr or r.stdout)
+        _fw_save()
+        print("OK")
+        return
+
+    if "--api-fw-del" in argv:
+        idx = argv.index("--api-fw-del")
+        rule_num = argv[idx + 1] if len(argv) > idx + 1 else ""
+        if not rule_num.isdigit():
+            sys.exit("Invalid rule number")
+        line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == rule_num), "")
+        if "dpt:22" in line_txt or "dports 22" in line_txt:
+            sys.exit("Refusing to delete SSH port 22 rule")
+        r = run(["iptables", "-D", "INPUT", rule_num])
+        if r.returncode != 0:
+            sys.exit(r.stderr or r.stdout)
+        _fw_save()
+        print("OK")
+        return
+
     cmd = argv[1] if len(argv) > 1 else ""
 
     init_db(conn)
