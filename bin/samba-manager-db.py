@@ -1946,7 +1946,7 @@ def main(custom_argv=None, shared_conn=None):
             sys.exit("Invalid parameters for fw-edit")
         rules_now = _fw_list_rules().get("rules", [])
         line_txt = next((x["raw"] for x in rules_now if x["num"] == fw_num), "")
-        if "dpt:22" in line_txt or "dports 22" in line_txt:
+        if re.search(r"\bdpt:22\b", line_txt) or re.search(r"\bdports\s+[^\s]*\b22\b", line_txt):
             sys.exit("Refusing to edit SSH port 22 rule")
         r_del = run(["iptables", "-D", "INPUT", fw_num])
         if r_del.returncode != 0:
@@ -1968,7 +1968,7 @@ def main(custom_argv=None, shared_conn=None):
         if not fw_rule_num.isdigit():
             sys.exit("Invalid rule number")
         line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == fw_rule_num), "")
-        if "dpt:22" in line_txt or "dports 22" in line_txt:
+        if re.search(r"\bdpt:22\b", line_txt) or re.search(r"\bdports\s+[^\s]*\b22\b", line_txt):
             sys.exit("Refusing to delete SSH port 22 rule")
         r = run(["iptables", "-D", "INPUT", fw_rule_num])
         if r.returncode != 0:
@@ -2312,7 +2312,7 @@ def main(custom_argv=None, shared_conn=None):
         if not fw_rule_num.isdigit():
             sys.exit("Invalid rule number")
         line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == fw_rule_num), "")
-        if "dpt:22" in line_txt or "dports 22" in line_txt:
+        if re.search(r"\bdpt:22\b", line_txt) or re.search(r"\bdports\s+[^\s]*\b22\b", line_txt):
             sys.exit("Refusing to delete SSH port 22 rule")
         r = run(["iptables", "-D", "INPUT", fw_rule_num])
         if r.returncode != 0:
@@ -2361,7 +2361,7 @@ if "--api-fw-del" in sys.argv:
         if item["num"] == fw_rule_num:
             line_txt = item["raw"]
             break
-    if "dpt:22" in line_txt or "dports 22" in line_txt:
+    if re.search(r"\bdpt:22\b", line_txt) or re.search(r"\bdports\s+[^\s]*\b22\b", line_txt):
         print("Refusing to delete SSH port 22 rule")
         sys.exit(1)
     r = run(["iptables", "-D", "INPUT", fw_rule_num])
