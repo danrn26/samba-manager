@@ -1639,6 +1639,58 @@ def api_set_data_dir(conn, new_raw_dir, move_flag):
 
 import subprocess as _sp
 
+def _fw_detect_interfaces():
+    found = set()
+    try:
+        for n in os.listdir("/sys/class/net"):
+            if n and n != "lo":
+                found.add(n.strip())
+    except Exception:
+        pass
+    try:
+        r_ip = run(["ip", "-o", "link", "show"])
+        if r_ip.returncode == 0 and r_ip.stdout:
+            for line in r_ip.stdout.splitlines():
+                m = re.match(r"^\d+:\s+([^:@\s]+)", line.strip())
+                if m and m.group(1) != "lo":
+                    found.add(m.group(1).strip())
+    except Exception:
+        pass
+    try:
+        r_wg = run(["wg", "show", "interfaces"])
+        if r_wg.returncode == 0 and r_wg.stdout:
+            for n in r_wg.stdout.split():
+                if n.strip():
+                    found.add(n.strip())
+    except Exception:
+        pass
+    try:
+        wg_dir = Path("/etc/wireguard")
+        if wg_dir.is_dir():
+            for cfg in wg_dir.glob("*.conf"):
+                found.add(cfg.stem.strip())
+    except Exception:
+        pass
+    try:
+        for cfg_path in [Path("/etc/network/interfaces"), *Path("/etc/netplan").glob("*.yaml")]:
+            if cfg_path.is_file():
+                txt = cfg_path.read_text(encoding="utf-8", errors="ignore")
+                for m in re.finditer(r"\b((?:eth|enp|ens|eno|wg|tun|tap|br|vmbr|bond|vlan)[a-zA-Z0-9_.-]*)\b", txt):
+                    found.add(m.group(1).strip())
+    except Exception:
+        pass
+    try:
+        r_save = run(["iptables-save"])
+        if r_save.returncode == 0 and r_save.stdout:
+            for m in re.finditer(r"(?:-i|--in-interface)\s+([^\s]+)", r_save.stdout):
+                val = m.group(1).strip()
+                if val and val != "+" and val != "lo":
+                    found.add(val)
+    except Exception:
+        pass
+    return sorted(x for x in found if x and x != "lo")
+
+
 def _fw_list_rules():
     res = _sp.run(["iptables", "-L", "INPUT", "-n", "--line-numbers"], capture_output=True, text=True, check=False)
     pol = "DROP"
