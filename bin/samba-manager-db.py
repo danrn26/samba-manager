@@ -1926,7 +1926,10 @@ def main(custom_argv=None, shared_conn=None):
         if proto not in ("tcp", "udp") or not (1 <= int(port) <= 65535):
             sys.exit("Invalid proto or port")
         cmd_fw = ["iptables", "-I", "INPUT", "3", "-p", proto, "--dport", port]
-        if src_ip:
+        iface = (argv[idx + 4] if len(argv) > idx + 4 else "").strip()
+        if iface and iface != "*":
+            cmd_fw += ["-i", iface]
+        if src_ip and src_ip != "0.0.0.0/0":
             cmd_fw += ["-s", src_ip]
         cmd_fw += ["-j", "ACCEPT"]
         r = run(cmd_fw)

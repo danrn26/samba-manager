@@ -788,7 +788,8 @@ function renderFirewallTab(d) {
         <option value="udp">UDP</option>
       </select>
       <input type="number" name="fw_port" min="1" max="65535" placeholder="Port (ex: 8088)" required style="width:160px">
-      <input type="text" name="fw_src" placeholder="Source CIDR optionnel (ex: 10.66.66.0/24)" style="flex:1;min-width:220px">
+      <input type="text" name="fw_src" placeholder="Source CIDR optionnel (ex: 10.66.66.0/24)" style="flex:1;min-width:190px">
+      <input type="text" name="fw_iface" placeholder="Interface (ex: eth0)" style="width:150px">
       <button type="submit" class="btn-win">Ajouter &amp; Sauvegarder</button>
     </form>
     <table class="win-table">
