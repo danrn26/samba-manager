@@ -62,7 +62,6 @@ function openAdminWindow(initialTab = 'users') {
 }
 
 function renderAdminHub(meta) {
-  if (meta && meta.adminActiveTab === 'firewall') { if (meta.bodyEl.lastElementChild) { const targetEl = meta.bodyEl.querySelector('.admin-tab-body, .tab-content') || meta.bodyEl; while (targetEl.children.length > 1) targetEl.removeChild(targetEl.lastElementChild); targetEl.innerHTML = renderFirewallTab(adminStatusData || {}); }; return; }
   const b = meta.bodyEl;
   const tab = meta.adminActiveTab || 'users';
   if (typeof meta._stopMonPoll === 'function') meta._stopMonPoll();
@@ -506,6 +505,12 @@ function renderAdminHub(meta) {
           <tbody>${peerRows}</tbody>
         </table>
       </div>`;
+  } else if (tab === 'firewall') {
+    if (!d.firewall && typeof refreshAdminStatus === 'function' && !meta._fwFetchedOnce) {
+      meta._fwFetchedOnce = true;
+      refreshAdminStatus(meta, { silent: true });
+    }
+    if (box) box.innerHTML = renderFirewallTab(d);
   } else if (tab === 'monitoring') {
     const logRows = logs.map(l => `<tr>
       <td><small style="color:var(--win-muted)">${escHtml(l.dt)}</small></td>
