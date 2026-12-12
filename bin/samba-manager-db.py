@@ -1963,12 +1963,12 @@ def main(custom_argv=None, shared_conn=None):
 
 
 
-    if not rule_num.isdigit() or proto not in ("tcp", "udp") or not (1 <= int(port) <= 65535):
+    if not fw_rule_num.isdigit() or proto not in ("tcp", "udp") or not (1 <= int(port) <= 65535):
         sys.exit("Invalid parameters for fw-edit")
-    line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == rule_num), "")
+    line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == fw_rule_num), "")
     if "dpt:22" in line_txt or "dports 22" in line_txt:
         sys.exit("Refusing to edit/delete SSH port 22 rule")
-    r_del = run(["iptables", "-D", "INPUT", rule_num])
+    r_del = run(["iptables", "-D", "INPUT", fw_rule_num])
     if r_del.returncode != 0:
         sys.exit(r_del.stderr or r_del.stdout)
     cmd_fw = ["iptables", "-I", "INPUT", "3", "-p", proto, "--dport", port]
@@ -2329,13 +2329,13 @@ def main(custom_argv=None, shared_conn=None):
         _fw_save()
         print("OK")
     elif cmd == "--api-fw-del":
-        rule_num = argv[2] if len(argv) > 2 else ""
-        if not rule_num.isdigit():
+        fw_rule_num = argv[2] if len(argv) > 2 else ""
+        if not fw_rule_num.isdigit():
             sys.exit("Invalid rule number")
-        line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == rule_num), "")
+        line_txt = next((x["raw"] for x in _fw_list_rules()["rules"] if x["num"] == fw_rule_num), "")
         if "dpt:22" in line_txt or "dports 22" in line_txt:
             sys.exit("Refusing to delete SSH port 22 rule")
-        r = run(["iptables", "-D", "INPUT", rule_num])
+        r = run(["iptables", "-D", "INPUT", fw_rule_num])
         if r.returncode != 0:
             sys.exit(r.stderr or r.stdout)
         _fw_save()
@@ -2373,19 +2373,19 @@ if "--api-fw-add" in sys.argv:
 
 if "--api-fw-del" in sys.argv:
     idx = sys.argv.index("--api-fw-del")
-    rule_num = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else ""
-    if not rule_num.isdigit():
+    fw_rule_num = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else ""
+    if not fw_rule_num.isdigit():
         print("Invalid rule number")
         sys.exit(1)
     line_txt = ""
     for item in _fw_list_rules()["rules"]:
-        if item["num"] == rule_num:
+        if item["num"] == fw_rule_num:
             line_txt = item["raw"]
             break
     if "dpt:22" in line_txt or "dports 22" in line_txt:
         print("Refusing to delete SSH port 22 rule")
         sys.exit(1)
-    r = run(["iptables", "-D", "INPUT", rule_num])
+    r = run(["iptables", "-D", "INPUT", fw_rule_num])
     if r.returncode != 0:
         print(r.stderr or r.stdout)
         sys.exit(1)
