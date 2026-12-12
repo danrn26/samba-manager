@@ -1236,6 +1236,7 @@ select, select option, select optgroup {
 <button type="button" class="admin-tab-btn" data-atab="disk">💿 <span data-i18n="tab_disk">Disk</span></button>
     <button type="button" class="admin-tab-btn" data-atab="vpn">🔒 <span data-i18n="tab_vpn">VPN</span></button>
     <button type="button" class="admin-tab-btn" data-atab="monitoring">📊 <span data-i18n="tab_monitoring">Monitoring</span></button>
+    <button type="button" class="admin-tab-btn" data-atab="firewall">🔥 <span data-i18n="tab_firewall">Firewall</span></button>
     <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
       <span class="tag admin-ver-badge" style="margin:0">v<?= htmlspecialchars($app_version) ?></span>
       <button type="button" class="cmd-btn admin-chk-upd-btn" title="Vérifier les mises à jour">☁️ MAJ</button>

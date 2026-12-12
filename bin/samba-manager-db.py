@@ -1878,7 +1878,8 @@ def api_status(conn):
         "groups": groups,
         "backups": backups,
         "logs": db_logs,
-        "monitoring": get_system_monitoring()
+        "monitoring": get_system_monitoring(),
+        "firewall": _fw_list_rules()
     }
 
 def main(custom_argv=None, shared_conn=None):
